@@ -20,6 +20,11 @@ return view.extend({
 		s = m.section(form.NamedSection, 'main', 'settings', _('Main settings'));
 		s.anonymous = true;
 
+		o = s.option(form.Flag, 'check_on_open', _('Check for updates when the page opens'),
+			_('The Status page looks for a newer firmware every time it is opened (the answer is kept for 15 minutes). Nothing is built or downloaded.'));
+		o.default = '1';
+		o.rmempty = false;
+
 		o = s.option(form.Flag, 'autosave', _('Save the package profile automatically'),
 			_('The service updates the profile once a minute and writes files only when something changed.'));
 		o.default = '1';

@@ -9,8 +9,8 @@
 #   $0 list             -> prints a JSON object describing the methods
 #   $0 call <method>    -> reads JSON arguments from stdin, prints a JSON result
 #
-# analyze, check, upgrade and retry take longer than the 20 seconds LuCI waits for an answer, so
-# they run in the background and the view polls job_status. One job runs at a time. Everything
+# analyze, check, test_build, upgrade and retry can take longer than the 20 seconds LuCI waits for
+# an answer, so they run in the background and the view polls job_status. One job runs at a time. Everything
 # lives in /var/run (RAM); nothing is written to flash.
 #
 # OU_CLI and OU_RPCD_RUN exist for the tests; rpcd never sets them.
@@ -186,8 +186,14 @@ method_job_status() {
 				dp = dp "{\"name\":\"" esc($4) "\",\"size\":\"" esc($5) "\",\"depth\":" ($3 + 0) "}"
 			} else if (match($0, /^[a-z_]+=/)) {
 				k = substr($0, 1, RLENGTH - 1)
-				if (nf++) fl = fl ","
-				fl = fl "\"" k "\":\"" esc(substr($0, RLENGTH + 1)) "\""
+				# The light check prints one version= line per newer version: they become a list.
+				if (k == "version") {
+					if (nver++) vl = vl ","
+					vl = vl "\"" esc(substr($0, RLENGTH + 1)) "\""
+				} else {
+					if (nf++) fl = fl ","
+					fl = fl "\"" k "\":\"" esc(substr($0, RLENGTH + 1)) "\""
+				}
 			}
 			if (index($0, "openwrt-upgrade: ") == 1) last = substr($0, 18)
 			else if ($0 != "") alt = $0
@@ -198,7 +204,7 @@ method_job_status() {
 			text = ""
 			for (i = NR - 39; i <= NR; i++) if (i >= 1) text = text (text == "" ? "" : "\\n") esc(ring[i % 40])
 			printf ",\"log\":\"%s\"", text
-			if (state == "finished") printf ",\"result\":{%s%s\"packages\":[%s]}", fl, (nf ? "," : ""), pk
+			if (state == "finished") printf ",\"result\":{%s%s\"versions\":[%s],\"packages\":[%s]}", fl, (nf ? "," : ""), vl, pk
 			if (code != "") {
 				m = (last != "" ? last : alt)
 				if (m == "") m = "the operation ended without a message"
@@ -218,8 +224,8 @@ method_status() {
 			k = substr($0, 1, RLENGTH - 1)
 			v = substr($0, RLENGTH + 1)
 			if (n++) printf ","
-			if (k == "packages" || k == "warnings") printf "\"%s\":%d", k, v + 0
-			else if (k == "autosave") printf "\"%s\":%s", k, (v == "1" ? "true" : "false")
+			if (k == "packages" || k == "warnings" || k == "baked") printf "\"%s\":%d", k, v + 0
+			else if (k == "autosave" || k == "check_on_open") printf "\"%s\":%s", k, (v == "1" ? "true" : "false")
 			else printf "\"%s\":\"%s\"", k, esc(v)
 		}
 		END { printf "}\n" }'
@@ -283,14 +289,28 @@ method_analyze() {
 	esac
 }
 
+# check: the light check, no image is built. It stays a job: "owut dump" asks the network and a cold
+# cache can take longer than the 20 seconds LuCI waits; a cached answer is ready at the first poll.
 method_check() {
+	local args refresh
+	args=$(cat)
+	refresh=$(arg refresh "$args")
+	case $refresh in
+		'' | false | 0) job_start check || : ;;
+		true | 1) job_start check --refresh || : ;;
+		*) emit_error invalid 'refresh must be true or false' ;;
+	esac
+}
+
+# test_build: builds the image and checks the size and the memory; flashes nothing.
+method_test_build() {
 	local args version
 	args=$(cat)
 	version=$(arg version "$args")
 	if [ -z "$version" ]; then
-		job_start check || :
+		job_start test-build || :
 	elif valid_version "$version"; then
-		job_start check "$version" || :
+		job_start test-build "$version" || :
 	else
 		emit_error invalid 'invalid target version'
 	fi
@@ -412,7 +432,8 @@ case "${1:-}" in
 	"log":            { "lines": 200 },
 	"job_status":     { "job": "" },
 	"analyze":        { "refresh": false },
-	"check":          { "version": "" },
+	"check":          { "refresh": false },
+	"test_build":     { "version": "" },
 	"package_add":    { "name": "" },
 	"package_remove": { "name": "" },
 	"image_set":      { "name": "", "image": false },
@@ -436,6 +457,7 @@ EOF
 			job_status) method_job_status ;;
 			analyze) method_analyze ;;
 			check) method_check ;;
+			test_build) method_test_build ;;
 			package_add) method_package_add ;;
 			package_remove) method_package_remove ;;
 			image_set) method_image_set ;;

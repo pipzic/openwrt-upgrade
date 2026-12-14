@@ -1,5 +1,5 @@
 {
-	"admin/system/openwrt-upgrade": {
+	"admin/services/openwrt-upgrade": {
 		"title": "Upgrade",
 		"order": 70,
 		"action": {
@@ -9,7 +9,7 @@
 			"acl": [ "luci-app-openwrt-upgrade" ]
 		}
 	},
-	"admin/system/openwrt-upgrade/status": {
+	"admin/services/openwrt-upgrade/status": {
 		"title": "Status",
 		"order": 10,
 		"action": {
@@ -20,7 +20,7 @@
 			"acl": [ "luci-app-openwrt-upgrade" ]
 		}
 	},
-	"admin/system/openwrt-upgrade/packages": {
+	"admin/services/openwrt-upgrade/packages": {
 		"title": "Packages",
 		"order": 20,
 		"action": {
@@ -31,7 +31,7 @@
 			"acl": [ "luci-app-openwrt-upgrade" ]
 		}
 	},
-	"admin/system/openwrt-upgrade/hooks": {
+	"admin/services/openwrt-upgrade/hooks": {
 		"title": "Hooks",
 		"order": 30,
 		"action": {
@@ -42,7 +42,7 @@
 			"acl": [ "luci-app-openwrt-upgrade" ]
 		}
 	},
-	"admin/system/openwrt-upgrade/settings": {
+	"admin/services/openwrt-upgrade/settings": {
 		"title": "Settings",
 		"order": 40,
 		"action": {
@@ -53,7 +53,7 @@
 			"acl": [ "luci-app-openwrt-upgrade" ]
 		}
 	},
-	"admin/system/openwrt-upgrade/log": {
+	"admin/services/openwrt-upgrade/log": {
 		"title": "Log",
 		"order": 50,
 		"action": {

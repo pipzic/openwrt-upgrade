@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.0-r7 - 2026-12-14
+
+- **Check no longer builds anything.** `openwrt-upgrade check [--refresh]` only reads the release data of `owut dump` and
+  lists the versions the router can go to (`current_version=`, `current_branch=`, `latest_in_branch=`,
+  `upgrade_available=`, `version=` lines: newer versions of the branch and the latest of the next branch). The answer is
+  kept in RAM for 15 minutes. It takes no version argument any more.
+- New `openwrt-upgrade test-build [version]`: the old heavy check (image build, exact size, memory check, flashes nothing).
+  `upgrade` runs the same shared function before anything is flashed; it now also runs `owut check` like the test build.
+- New UCI option `check_on_open` (default `1`): the Status page checks for updates when it opens. `status` also prints
+  `release_name=`, `board=`, `baked=`, `capacity=` and `check_on_open=`.
+- Status page reworked: installed and available version, a version list, plain-words upgrade state (the old "Idle" is
+  now "No upgrade in progress"), buttons **Check for updates**, **Test build** and **Upgrade…**, and a block that
+  explains what happens when you press Upgrade, with real numbers. A confirmation dialog repeats the steps and offers
+  to reinstall the current version.
+- rpcd: `check` takes `refresh` and returns the version list; new read method `test_build`. The ACL is updated.
+- The app moved from System to **Services** in the LuCI menu (`admin/services/openwrt-upgrade`).
+- Russian translation updated; stale texts removed.
+
 ## 0.5.0-r6 - 2026-12-14
 
 - Packages page: baked packages are whole green rows (works in the light and dark LuCI themes). The list of baked

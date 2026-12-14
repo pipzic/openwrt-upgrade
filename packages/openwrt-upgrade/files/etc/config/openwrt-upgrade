@@ -1,5 +1,6 @@
 config settings 'main'
 	option autosave '1'
+	option check_on_open '1'
 	# list image_package 'pkg'	packages baked into the image; official feeds only
 	# list disabled_hook 'docker'	hook name without the NN- prefix; the hook is skipped
 	# list deleted_hook 'docker'	built-in hook that was deleted (hidden and disabled)

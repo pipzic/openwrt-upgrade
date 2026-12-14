@@ -1152,8 +1152,8 @@ printf '%s\n' "$$" > "$root/var/run/openwrt-upgrade.lock/pid"
 ou upgrade 25.12.6
 want_rc 75 'busy lock'
 rm -rf "$root/var/run/openwrt-upgrade.lock"
-ou check 25.12.6
-want_rc 0 'check'
+ou test-build 25.12.6
+want_rc 0 'test-build'
 has "$MOCK_DIR/owut.log" 'check --clean-slate' 'owut check'
 pass 'upgrade'
 
@@ -1345,39 +1345,46 @@ printf 'MemAvailable:      40000 kB\n' > "$root/proc/meminfo"
 ou upgrade 25.12.6
 want_rc 0 'unknown sizes: enough RAM above the floor'
 
-# check: default version, size lines, repositories mode
+# test-build: default version, size lines, repositories mode
 size_setup
-cat > "$MOCK_DIR/owut.dump" <<'EOF'
+cat > "$MOCK_DIR/owut.dump" <<'JSON'
 {
   "device": {"arch": "aarch64_generic", "target": "example/target", "board": "example,router", "fstype": "squashfs"},
   "server_limits": {"max_rootfs_size": 536870912},
   "release": {"branch": "25.12", "branches": {"25.12": {"latest": "25.12.6", "versions": ["25.12.5", "25.12.6"]}}}
 }
-EOF
-ou check
-want_rc 0 'check without a version'
+JSON
+ou test-build
+want_rc 0 'test-build without a version'
 has "$MOCK_DIR/owut.log" '--version-to 25.12.6' 'default version is the latest of the branch'
-has_line "$out" 'target_version=25.12.6' 'check prints the target version'
-has_line "$out" "capacity=$ubi_capacity" 'check prints the capacity'
-has_line "$out" "current_image=$ubi_current" 'check prints the current image size'
-has_line "$out" 'image_size=6' 'check prints the exact image size'
-has_line "$out" 'fits=yes' 'check fits'
+has_line "$out" 'target_version=25.12.6' 'test-build prints the target version'
+has_line "$out" "capacity=$ubi_capacity" 'test-build prints the capacity'
+has_line "$out" "current_image=$ubi_current" 'test-build prints the current image size'
+has_line "$out" 'image_size=6' 'test-build prints the exact image size'
+has_line "$out" 'fits=yes' 'test-build fits'
+has_line "$out" 'ram=ok' 'test-build reports the memory check'
 [ ! -e "$OU_IMAGE" ] && [ ! -e "${OU_IMAGE%.*}-manifest.json" ] && [ ! -e "${OU_IMAGE%.*}.sha256sums" ] \
-	|| fail 'check removes the downloaded image and owut side files'
-eq "$(cat "$(cfg phase)")" idle 'check leaves the phase alone'
+	|| fail 'test-build removes the downloaded image and owut side files'
+eq "$(cat "$(cfg phase)")" idle 'test-build leaves the phase alone'
+hasnt "$MOCK_DIR/owut.log" 'install --image' 'test-build flashes nothing'
+[ ! -e "$root/pre-upgrade-ran" ] || fail 'test-build must not run pre-upgrade hooks'
 printf '61000000\n' > "$MOCK_DIR/owut.image-size"
-ou check 25.12.6
-want_rc 3 'check refuses an oversized image'
-has_line "$out" 'fits=no' 'check fits=no'
-[ ! -e "$OU_IMAGE" ] || fail 'check removes an oversized image'
+ou test-build 25.12.6
+want_rc 3 'test-build refuses an oversized image'
+has_line "$out" 'fits=no' 'test-build fits=no'
+[ ! -e "$OU_IMAGE" ] || fail 'test-build removes an oversized image'
+ou test-build 1.2x
+want_rc 2 'test-build rejects a bad version'
+rm -rf "$root/var/run/openwrt-upgrade/cache"
 printf '1\n' > "$MOCK_DIR/owut.dump-rc"
-ou check
-want_rc 1 'check without a version fails when owut dump fails'
+ou test-build
+want_rc 1 'test-build without a version fails when owut dump fails'
 rm -f "$MOCK_DIR/owut.dump-rc"
 printf 'prepared\n' > "$(cfg phase)"
-ou check 25.12.6
-want_rc 4 'check during an upgrade'
+ou test-build 25.12.6
+want_rc 4 'test-build during an upgrade'
 printf 'idle\n' > "$(cfg phase)"
+rm -rf "$root/var/run/openwrt-upgrade/cache"
 core_run default_version > "$out"
 eq "$(cat "$out")" 25.12.6 'default_version'
 # every owut call disables the repositories
@@ -1386,9 +1393,137 @@ size_setup
 ou upgrade 25.12.6
 want_rc 0 'upgrade for the repositories mode check'
 if grep -vF -- '--repositories-mode disable' "$MOCK_DIR/owut.log" > "$out"; then fail "owut call without --repositories-mode disable: $(cat "$out")"; fi
+has "$MOCK_DIR/owut.log" 'check --clean-slate' 'upgrade runs the same owut check as test-build'
 has "$MOCK_DIR/owut.log" 'download --version-to 25.12.6' 'download is called'
 has "$MOCK_DIR/owut.log" 'install --image' 'install is called'
 pass 'image size check'
+
+# ---------- light check ----------
+
+# versions_setup: running 25.12.2, releases of two branches known.
+versions_setup() {
+	new_root
+	printf "DISTRIB_RELEASE='25.12.2'\n" > "$root/etc/openwrt_release"
+	cat > "$MOCK_DIR/owut.dump" <<'JSON'
+{
+  "release": {"branch": "25.12", "branches": {
+    "24.10": {"latest": "24.10.9", "versions": ["24.10.8", "24.10.9", "24.10.10-rc1"]},
+    "25.12": {"latest": "25.12.6", "versions": ["25.12.1", "25.12.2", "25.12.3", "25.12.5", "25.12.6", "25.12.7-rc1"]},
+    "26.06": {"latest": "26.06.1", "versions": ["26.06.0", "26.06.1", "26.06.2-rc2"]},
+    "27.01": {"latest": "27.01.0", "versions": ["27.01.0"]},
+    "SNAPSHOT": {"latest": "SNAPSHOT", "versions": ["SNAPSHOT"]}
+  }}
+}
+JSON
+	: > "$MOCK_DIR/owut.log"
+}
+
+versions_setup
+ou check
+want_rc 0 'check'
+has_line "$out" 'current_version=25.12.2' 'check: current version'
+has_line "$out" 'current_branch=25.12' 'check: current branch'
+has_line "$out" 'latest_in_branch=25.12.6' 'check: latest in the branch'
+has_line "$out" 'upgrade_available=yes' 'check: an upgrade exists'
+eq "$(grep '^version=' "$out" | tr '\n' ' ')" 'version=25.12.3 version=25.12.5 version=25.12.6 version=26.06.1 ' 'check: newer versions of the branch, then the latest of the next branch only'
+has_line "$out" 'cache=miss' 'check: first call is a miss'
+hasnt "$out" 'rc' 'check lists no release candidate'
+hasnt "$out" SNAPSHOT 'check lists no snapshot'
+if grep -q -e download -e '^check ' "$MOCK_DIR/owut.log"; then fail 'the light check must not build or download anything'; fi
+hasnt "$MOCK_DIR/owut.log" '--add' 'the light check collects no packages'
+[ ! -e "$OU_IMAGE" ] || fail 'the light check builds no image'
+# the cache is served without a new owut call, until it expires or --refresh
+: > "$MOCK_DIR/owut.log"
+ou check
+want_rc 0 'cached check'
+has_line "$out" 'cache=hit' 'check: second call is a hit'
+has_line "$out" 'version=26.06.1' 'check: cached versions'
+[ ! -s "$MOCK_DIR/owut.log" ] || fail 'a cache hit must not call owut'
+( OU_NOW=$(( $(date +%s) + 600 )); export OU_NOW; ou check )
+has_line "$out" 'cache=hit' 'check: the cache is still valid after 10 minutes'
+( OU_NOW=$(( $(date +%s) + 1000 )); export OU_NOW; ou check )
+has_line "$out" 'cache=miss' 'check: the cache expires after 15 minutes'
+has "$MOCK_DIR/owut.log" 'dump' 'check: an expired cache reads the data again'
+: > "$MOCK_DIR/owut.log"
+ou check --refresh
+has_line "$out" 'cache=miss' 'check --refresh recomputes'
+has "$MOCK_DIR/owut.log" 'dump' 'check --refresh asks owut'
+ou check 25.12.6
+want_rc 2 'check takes no version'
+ou check --refresh extra
+want_rc 2 'check takes one option'
+# a release candidate sees its final release and newer versions; a snapshot gets no list
+versions_setup
+printf "DISTRIB_RELEASE='25.12.5-rc1'\n" > "$root/etc/openwrt_release"
+ou check
+want_rc 0 'check on a release candidate'
+has_line "$out" 'current_version=25.12.5-rc1' 'check rc: current version'
+eq "$(grep '^version=' "$out" | tr '\n' ' ')" 'version=25.12.5 version=25.12.6 version=26.06.1 ' 'check rc: the final release and newer versions'
+versions_setup
+printf "DISTRIB_RELEASE='SNAPSHOT'\n" > "$root/etc/openwrt_release"
+ou check
+want_rc 0 'check on a snapshot'
+has_line "$out" 'upgrade_available=no' 'check snapshot: no version list'
+# nothing newer: the router has the latest release
+versions_setup
+printf "DISTRIB_RELEASE='25.12.6'\n" > "$root/etc/openwrt_release"
+cat > "$MOCK_DIR/owut.dump" <<'JSON'
+{"release": {"branch": "25.12", "branches": {"25.12": {"latest": "25.12.6", "versions": ["25.12.5", "25.12.6"]}}}}
+JSON
+ou check
+want_rc 0 'check with the latest version'
+has_line "$out" 'upgrade_available=no' 'check: nothing newer'
+has_line "$out" 'latest_in_branch=25.12.6' 'check: latest equals the current version'
+no_line "$out" 'version=25.12.6' 'check: the current version is not offered'
+# a router on the newest branch still sees newer versions of its own branch only
+versions_setup
+printf "DISTRIB_RELEASE='27.01.0'\n" > "$root/etc/openwrt_release"
+sed 's/"branch": "25.12"/"branch": "27.01"/' "$MOCK_DIR/owut.dump" > "$MOCK_DIR/owut.dump.new"
+mv "$MOCK_DIR/owut.dump.new" "$MOCK_DIR/owut.dump"
+ou check
+has_line "$out" 'upgrade_available=no' 'check: no next branch'
+# the release data cannot be read: exit 1, nothing cached
+versions_setup
+printf '1\n' > "$MOCK_DIR/owut.dump-rc"
+ou check
+want_rc 1 'check fails when owut dump fails'
+has "$err" 'cannot read the release data' 'check explains the failure'
+[ ! -e "$root/var/run/openwrt-upgrade/cache/versions.cache" ] || fail 'a failure is not cached'
+rm -f "$MOCK_DIR/owut.dump-rc"
+printf 'not json\n' > "$MOCK_DIR/owut.dump"
+ou check
+want_rc 1 'check fails on unreadable release data'
+# the check works during an upgrade and takes no lock
+versions_setup
+printf 'prepared\n' > "$(cfg phase)"
+ou check
+want_rc 0 'check during an upgrade'
+mkdir -p "$root/var/run/openwrt-upgrade.lock"
+printf '%s\n' "$$" > "$root/var/run/openwrt-upgrade.lock/pid"
+ou check --refresh
+want_rc 0 'check while another operation holds the lock'
+rm -rf "$root/var/run/openwrt-upgrade.lock"
+# status board data and the option of the page
+new_root
+mkdir -p "$root/tmp/sysinfo"
+printf 'example,router\n' > "$root/tmp/sysinfo/board_name"
+printf "DISTRIB_DESCRIPTION='OpenWrt 25.12.5 r12345-abcdef'\n" >> "$root/etc/openwrt_release"
+uci_db openwrt-upgrade.main.image_package 'curl kmod-macvlan'
+ou status
+has_line "$out" 'board=example,router' 'status: board'
+has_line "$out" 'release_name=OpenWrt 25.12.5 r12345-abcdef' 'status: release name'
+has_line "$out" 'baked=2' 'status: number of baked packages'
+has_line "$out" 'check_on_open=1' 'status: check on open is on by default'
+has_line "$out" 'capacity=unknown' 'status: capacity'
+uci_db openwrt-upgrade.main.check_on_open 0
+ou status
+has_line "$out" 'check_on_open=0' 'status: check on open can be switched off'
+has "$files/etc/config/openwrt-upgrade" "option check_on_open '1'" 'the default config switches the check on'
+rm -f "$root/tmp/sysinfo/board_name"
+printf '{"board_name":"example,other"}\n' > "$MOCK_DIR/ubus.board"
+ou status
+has_line "$out" 'board=example,other' 'status: board from ubus'
+pass 'light check'
 
 # ---------- first boot ----------
 

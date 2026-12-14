@@ -101,6 +101,7 @@ rm /etc/apk/repositories.d/openwrt-upgrade.list /etc/apk/keys/openwrt-upgrade.pe
 
 | Option | Meaning |
 |---|---|
+| `check_on_open` | `1` (default): the Status page looks for a newer firmware when it opens (UI only, the command ignores it) |
 | `autosave` | the daemon updates the profile once a minute and writes files only when something changed |
 | `list image_package` | packages baked into the image; official feeds only |
 | `list disabled_hook` | hooks that are skipped, by name without the `NN-` prefix |
@@ -121,10 +122,15 @@ openwrt-upgrade hook show <name>               # file=, name=, source=, state= l
 openwrt-upgrade hook save <NN-name> < script    # create or change a user hook; the syntax is checked first
 openwrt-upgrade hook delete|restore <name>      # delete a hook; bring back a deleted or modified built-in one
 openwrt-upgrade hook enable|disable <name>
-openwrt-upgrade check [version]     # owut check and a test download, installs nothing; default: latest of the current branch
-openwrt-upgrade upgrade <version>   # downloads the image and flashes it
+openwrt-upgrade check [--refresh]   # light check: is newer firmware available? builds and downloads nothing
+openwrt-upgrade test-build [version] # builds the image and checks size and memory, flashes nothing; default: latest of the current branch
+openwrt-upgrade upgrade <version>   # the same build and size steps as test-build, then flashes
 openwrt-upgrade resume | restore | retry | save | detect
 ```
+
+`status` prints `key=value` lines: `phase=`, `release=`, `release_name=` (the full release text), `board=`, `packages=` (the profile),
+`baked=` (packages chosen for the image), `capacity=` (flash capacity in bytes or `unknown`), `check_on_open=`, `autosave=`,
+`target_version=`, `from_release=`, `backup_id=`, `result=` and `warnings=`.
 
 Output is `key=value` lines or tab separated values. Exit codes: 0 ok, 1 failure, 2 invalid input,
 3 does not fit (image larger than the flash, or not enough free memory), 4 wrong phase, 75 busy or try later.
@@ -190,8 +196,8 @@ Built-in hooks:
 
 ## Upgrade and restore flow
 
-`upgrade`: lock, check phase and profile, collect the image set (UCI and hooks), size estimate and memory
-check, `owut download`, exact size check, save the profile, `pre-upgrade`, phase `prepared`, `owut install`. After the flash `firstboot` sets `staged` and
+`upgrade`: lock, check phase and profile, then the same build step as `test-build` (collect the image set (UCI and hooks), size estimate and memory
+check, `owut check`, `owut download`, exact size check), save the profile, `pre-upgrade`, phase `prepared`, `owut install`. After the flash `firstboot` sets `staged` and
 runs the hooks. The daemon (every 60 seconds) restores when the phase is `staged`: `pre-restore`,
 `apk update`, install the packages one by one (`apk add --simulate`: a package that would upgrade base
 packages is skipped with a warning), `post-restore`, phase `idle`. A failing package is a warning; it
@@ -231,10 +237,17 @@ Otherwise the command stops with exit 3 and downloads nothing.
 capacity. A larger image stops the upgrade with exit 3, the phase stays `idle` and the image is removed.
 With `size_check 0` this is a warning. An unknown capacity is always a warning.
 
-`analyze` prints the package rows (see below), `capacity=`, `current_image=`, `estimate=` and `fits=yes|no|unknown`. `check` does the same
-and then downloads the image (a test download, removed afterwards; `upgrade` downloads it again), and prints
-`target_version=`, `image_size=` and `fits=` for the real file. Without a version `check` uses the latest
-release of the current branch from `owut dump`.
+`analyze` prints the package rows (see below), `capacity=`, `current_image=`, `estimate=` and `fits=yes|no|unknown`. `test-build` does the same
+and then builds and downloads the image (removed afterwards; `upgrade` builds it again, with the same function, so the two cannot differ), and prints
+`target_version=`, `image_size=`, `fits=` for the real file and `ram=ok|unknown`. Without a version `test-build` uses the latest
+release of the current branch; when nothing newer exists it uses the running version with `--force`, like `upgrade`.
+
+**Light check.** `check` builds and downloads nothing. It reads the release data of `owut dump` and prints `current_version=`,
+`current_branch=`, `latest_in_branch=`, `upgrade_available=yes|no`, one `version=` line per newer version the router can go to
+(newer versions of the current branch, oldest first, then the latest version of the next branch if there is one; snapshots and
+release candidates are never offered) and `cache=hit|miss`. The answer is kept in RAM for 15 minutes
+(`/var/run/openwrt-upgrade/cache`); `check --refresh` asks again. It needs no lock and works in every phase. It exits with 1 only when
+the release data cannot be read.
 
 Every `owut` call passes `--repositories-mode disable`: third-party feeds usually have no `index.json`,
 which `owut` would need otherwise, and third-party packages are never baked in (they are restored after
@@ -280,28 +293,28 @@ Docker network): the entry also expires after one hour, and `openwrt-upgrade ana
 ## LuCI app
 
 Install both packages: `apk add openwrt-upgrade luci-app-openwrt-upgrade` (the second pulls in the first).
-The pages appear under System, Upgrade: Status, Packages, Hooks, Settings and Log. The texts are in English with a
+The pages appear under Services, Upgrade: Status, Packages, Hooks, Settings and Log. The texts are in English with a
 Russian translation.
 
 | Page | What it does |
 |---|---|
-| Status | release, phase and last result; a version box (empty: the latest release of the current series) and **Check** (what is baked and what is restored, estimated and real image size against the flash capacity); **Upgrade now** after a confirmation that lists both sets and the reboot, with a progress window and a reconnect when the router is back; disabled with the reason when the image does not fit; **Resume** after a failed first boot |
+| Status | the **Firmware** block: the installed release and board, the available version (bold) or "You have the latest version", a version list when several newer versions exist, and the state of the upgrade in plain words; **Check for updates** (the light check, no build; it also runs when the page opens, see the `check_on_open` setting), **Test build** (builds the image and shows its size, the flash capacity, whether it fits and the memory check; flashes nothing) and **Upgrade…** (a confirmation with the numbered steps below, the chosen version and a "reinstall the current version" option, a progress window and a reconnect when the router is back); the block **What happens when you press Upgrade** lists the steps with real numbers (baked packages, flash capacity, enabled hooks, packages restored after the reboot; the baked count is the list chosen on the Packages page); **Resume** after a failed first boot |
 | Packages | the top-level packages of the profile and of the image: source (official or third-party), size with dependencies, in the profile, a switch bake into image or restore (off for third-party packages), add and remove for the profile, a summary bar of the estimate against the capacity. Baked rows are green (a translucent colour that works in the light and in the dark theme). **Show dependencies** (off by default) shows the dependency tree under each row; **Recalculate** recomputes the cached list. This is the only place where baking is chosen |
 | Hooks | how hooks work (events, exit codes, variables); every hook with its source (built-in, user, built-in modified), an enabled switch that applies at once, its last result, **Edit**, **Delete** and **Reset to default**; **Create hook** opens the editor with a template; deleted built-in hooks are listed in a collapsed section with **Restore** |
-| Settings | the UCI options of `/etc/config/openwrt-upgrade` (autosave, room for the overlay, size check, hook time limit, retry limit, the directories of the external disk) |
+| Settings | the UCI options of `/etc/config/openwrt-upgrade` (check for updates when the page opens, autosave, room for the overlay, size check, hook time limit, retry limit, the directories of the external disk) |
 | Log | the upgrade log with warnings highlighted and **Retry missing packages** |
 
 The pages talk to the ubus object `openwrt-upgrade`, served by `/usr/libexec/rpcd/openwrt-upgrade`. It only
 adapts the command: it parses the `key=value` and tab separated output into JSON and maps exit codes to
 error codes (2 `invalid`, 75 `busy`, 3 `too_big`, 4 `phase`, anything else `failed`). Methods: `status`,
-`packages`, `hooks`, `hook_get`, `log`, `job_status`, `analyze` (`refresh`: true recomputes), `check`, `package_add`, `package_remove`,
-`image_set`, `hook_save`, `hook_delete`, `hook_restore`, `hook_enable`, `upgrade`, `retry`, `resume`. `analyze`, `check`, `upgrade` and `retry` run in the background (LuCI gives up after
+`packages`, `hooks`, `hook_get`, `log`, `job_status`, `analyze` (`refresh`: true recomputes), `check` (`refresh`: true asks again), `test_build` (`version`, optional), `package_add`, `package_remove`,
+`image_set`, `hook_save`, `hook_delete`, `hook_restore`, `hook_enable`, `upgrade`, `retry`, `resume`. `analyze`, `check`, `test_build`, `upgrade` and `retry` run in the background (`check` too, because `owut dump` asks the network and a cold cache can be slow; a cached answer is ready at the first poll; LuCI gives up after
 about 20 seconds); they answer with a job id, and `job_status` reports `running` or `done` with the exit code,
 the parsed result and the log tail. One job runs at a time; its files live in `/var/run/openwrt-upgrade-job`
 (RAM). An upgrade ends with a reboot, so its job disappears and the page waits for the router to return.
 
 The ACL `luci-app-openwrt-upgrade` grants read access to `status`, `packages`, `hooks`, `hook_get`, `log`,
-`job_status`, `analyze`, `check` and the UCI config; write access to `package_add`, `package_remove`, `image_set`,
+`job_status`, `analyze`, `check`, `test_build` and the UCI config (`test_build` is a read method: it changes nothing on the router, it only uses the network and RAM); write access to `package_add`, `package_remove`, `image_set`,
 `hook_save`, `hook_delete`, `hook_restore`, `hook_enable`, `upgrade`, `retry`, `resume` and the UCI config.
 
 ## Feed layout

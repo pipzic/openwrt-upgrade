@@ -32,7 +32,7 @@ jq -r "if ($f) == null then empty else ($f) end"
 EOF
 
 # Fake command. A file mock/rc.<command> sets its exit code, mock/err.<command> its message;
-# mock/hold makes analyze, check, upgrade and retry wait until mock/release exists.
+# mock/hold makes analyze, check, test-build, upgrade and retry wait until mock/release exists.
 cat > "$mock/cli" <<'EOF'
 #!/bin/sh
 d=$OU_MOCK
@@ -41,7 +41,7 @@ printf '%s\n' "$*" >> "$d/calls"
 if [ -f "$d/hold" ]; then
 	case $cmd in
 		# The loop also ends when the test directory is gone, so an aborted run leaves no process behind.
-		analyze | check | upgrade | retry) while [ ! -f "$d/release" ] && [ -d "$d" ]; do sleep 1; done ;;
+		analyze | check | test-build | upgrade | retry) while [ ! -f "$d/release" ] && [ -d "$d" ]; do sleep 1; done ;;
 	esac
 fi
 if [ -f "$d/err.$cmd" ]; then
@@ -50,7 +50,7 @@ if [ -f "$d/err.$cmd" ]; then
 fi
 case $cmd in
 	status)
-		printf 'phase=idle\nrelease=25.12.5\npackages=3\nautosave=1\ntarget_version=\nfrom_release=\nbackup_id=\nresult=ok\nwarnings=2\n'
+		printf 'phase=idle\nrelease=25.12.5\nrelease_name=OpenWrt 25.12.5 r1\nboard=example,router\nbaked=2\ncapacity=1000\ncheck_on_open=1\npackages=3\nautosave=1\ntarget_version=\nfrom_release=\nbackup_id=\nresult=ok\nwarnings=2\n'
 		;;
 	packages) printf 'curl\nhtop\n' ;;
 	hooks) printf 'docker\tbuiltin\tenabled\nextroot\tbuiltin\tdisabled\nmine\tuser\tenabled\nfeeds\tbuiltin\tdeleted\ntweak\toverride\tenabled\n' ;;
@@ -74,8 +74,12 @@ case $cmd in
 		printf 'capacity=1000\ncurrent_image=800\nestimate=900\nfits=yes\ncache=miss\n'
 		;;
 	check)
+		printf 'current_version=25.12.2\ncurrent_branch=25.12\nlatest_in_branch=25.12.6\nupgrade_available=yes\n'
+		printf 'version=25.12.5\nversion=25.12.6\nversion=26.06.1\ncache=miss\n'
+		;;
+	test-build)
 		printf 'some owut output\ncapacity=1000\ncurrent_image=800\nestimate=900\n'
-		printf 'target_version=25.12.6\nimage_size=950\nfits=yes\n'
+		printf 'target_version=25.12.6\nimage_size=950\nfits=yes\nram=ok\n'
 		;;
 esac
 exit "$(cat "$d/rc.$cmd" 2> /dev/null || echo 0)"
@@ -112,7 +116,7 @@ reset() { rm -rf "$mock/hold" "$mock/release" "$mock"/rc.* "$mock"/err.* "$mock/
 
 # list
 "${TEST_SH:-sh}" "$plugin" list > "$out"
-for m in status packages hooks hook_get log job_status analyze check package_add package_remove image_set hook_save hook_delete hook_restore hook_enable upgrade retry resume; do
+for m in status packages hooks hook_get log job_status analyze check test_build package_add package_remove image_set hook_save hook_delete hook_restore hook_enable upgrade retry resume; do
 	is "has(\"$m\")" true "list has $m"
 done
 pass 'list'
@@ -124,6 +128,11 @@ is .phase idle 'status phase'
 is .release 25.12.5 'status release'
 is .packages 3 'status packages is a number'
 is .autosave true 'status autosave is a boolean'
+is .check_on_open true 'status check_on_open is a boolean'
+is .baked 2 'status baked is a number'
+is .board 'example,router' 'status board'
+is .release_name 'OpenWrt 25.12.5 r1' 'status release name'
+is .capacity 1000 'status capacity'
 is .warnings 2 'status warnings'
 call packages
 is '.packages | join(",")' curl,htop 'packages'
@@ -190,8 +199,10 @@ call upgrade '{"version":"25.12.6;x"}'
 is .error.code invalid 'upgrade rejects a bad version'
 call upgrade '{"version":"123456789.123456789"}'
 is .error.code invalid 'upgrade rejects a long version'
-call check '{"version":"x"}'
-is .error.code invalid 'check rejects a bad version'
+call test_build '{"version":"x"}'
+is .error.code invalid 'test_build rejects a bad version'
+call check '{"refresh":"x"}'
+is .error.code invalid 'check rejects a bad refresh'
 call resume
 is .ok true 'resume'
 pass 'validation and write methods'
@@ -304,20 +315,61 @@ is .result.estimate 900 'analyze estimate'
 is 'has("error")' false 'a good job has no error'
 # the lock is released: a new job starts
 rm -f "$mock/hold" "$mock/release"
-call check '{"version":"25.12.6"}'
+call test_build '{"version":"25.12.6"}'
 job2=$(jq -r .job "$out")
-case $job2 in '' | null) fail 'check starts after the first job ended' ;; esac
+case $job2 in '' | null) fail 'test_build starts after the first job ended' ;; esac
 tries=0
 while :; do
 	call job_status "{\"job\":\"$job2\"}"
 	[ "$(jq -r .state "$out")" = "done" ] && break
 	tries=$((tries + 1))
+	[ "$tries" -lt 30 ] || fail 'the test build job did not finish'
+	sleep 1
+done
+is .result.target_version 25.12.6 'test_build target version'
+is .result.image_size 950 'test_build image size'
+is .result.ram ok 'test_build memory check'
+is '.result.versions | length' 0 'a job without versions has an empty list'
+grep -q '^test-build 25.12.6$' "$mock/calls" || fail 'test_build passes the version'
+call test_build
+job6=$(jq -r .job "$out")
+tries=0
+while :; do
+	call job_status "{\"job\":\"$job6\"}"
+	[ "$(jq -r .state "$out")" = "done" ] && break
+	tries=$((tries + 1))
+	[ "$tries" -lt 30 ] || fail 'the default test build job did not finish'
+	sleep 1
+done
+grep -q '^test-build$' "$mock/calls" || fail 'test_build without a version'
+# the light check: versions become a list
+call check
+job7=$(jq -r .job "$out")
+tries=0
+while :; do
+	call job_status "{\"job\":\"$job7\"}"
+	[ "$(jq -r .state "$out")" = "done" ] && break
+	tries=$((tries + 1))
 	[ "$tries" -lt 30 ] || fail 'the check job did not finish'
 	sleep 1
 done
-is .result.target_version 25.12.6 'check target version'
-is .result.image_size 950 'check image size'
-grep -q '^check 25.12.6$' "$mock/calls" || fail 'check passes the version'
+is .result.current_version 25.12.2 'check current version'
+is .result.latest_in_branch 25.12.6 'check latest in the branch'
+is .result.upgrade_available yes 'check upgrade available'
+is '.result.versions | join(",")' 25.12.5,25.12.6,26.06.1 'check versions list'
+is 'has("error")' false 'a good check has no error'
+grep -q '^check$' "$mock/calls" || fail 'check without refresh'
+call check '{"refresh":true}'
+job8=$(jq -r .job "$out")
+tries=0
+while :; do
+	call job_status "{\"job\":\"$job8\"}"
+	[ "$(jq -r .state "$out")" = "done" ] && break
+	tries=$((tries + 1))
+	[ "$tries" -lt 30 ] || fail 'the refreshing check job did not finish'
+	sleep 1
+done
+grep -q '^check --refresh$' "$mock/calls" || fail 'check passes refresh'
 call analyze '{"refresh":true}'
 job5=$(jq -r .job "$out")
 tries=0

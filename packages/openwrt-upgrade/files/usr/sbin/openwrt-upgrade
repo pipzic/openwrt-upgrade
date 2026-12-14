@@ -652,14 +652,15 @@ cache_key() {
 	} | md5sum | { read -r sum _; printf '%s\n' "$sum"; }
 }
 
-# cache_read <name> <key>: prints the cached output when the key matches and the entry is young.
+# cache_read <name> <key> [ttl]: prints the cached output when the key matches and the entry is
+# younger than ttl seconds (default CACHE_TTL).
 cache_read() {
 	local file="$CACHE/$1.cache" k t
 	[ -f "$file" ] || return 1
 	{ read -r k t; } < "$file" || return 1
 	[ "$k" = "$2" ] || return 1
 	case $t in '' | *[!0-9]*) return 1 ;; esac
-	[ $(($(now) - t)) -lt "$CACHE_TTL" ] || return 1
+	[ $(($(now) - t)) -lt "${3:-$CACHE_TTL}" ] || return 1
 	tail -n +2 "$file"
 }
 
@@ -876,6 +877,9 @@ size_print() {
 	printf 'estimate=%s\n' "$SIZE_EST"
 }
 
+# Set by ram_check: ok, or unknown when the available memory could not be read.
+RAM_STATE=unchecked
+
 # ram_check: the image is built and kept in RAM; refuses (exit 3) when there is not enough.
 ram_check() {
 	local avail need
@@ -883,6 +887,7 @@ ram_check() {
 	avail=$(awk '/^MemAvailable:/ { print $2; exit }' "$ROOT/proc/meminfo" 2> /dev/null) || avail=
 	if ! is_number "$avail"; then
 		note 'available memory is unknown; the memory check is skipped'
+		RAM_STATE=unknown
 		return 0
 	fi
 	# 1.5 times the larger image plus 16 MiB; 32 MiB when no size is known.
@@ -898,6 +903,7 @@ ram_check() {
 	if ! awk -v a="$avail" -v n="$need" 'BEGIN { exit !(a + 0 > n + 0) }'; then
 		die 3 "not enough free memory: $avail kB available, more than $need kB is needed for the image"
 	fi
+	RAM_STATE=ok
 }
 
 # size_check_image <file>: exact check of the downloaded image against the flash capacity.
@@ -921,22 +927,180 @@ size_check_image() {
 	return 3
 }
 
-# default_version: the latest release of the current branch, from "owut dump".
-default_version() {
-	local dump branch latest
+# ---------- versions ----------
+# The light check reads the release data of "owut dump" (no image is built) and lists the versions
+# the router can go to. The result is kept in RAM for VERSIONS_TTL seconds.
+VERSIONS_TTL=900
+# Set by versions_load: hit or miss.
+VERSIONS_STATE=miss
+
+# stdin: "V<TAB>version" (every known version) and "L<TAB>version" (the latest of a branch).
+# -v cur=<running version> -v br=<its branch> -v rc=<1 when cur is a release candidate: the final
+# release of the same number is newer>. Prints latest_in_branch=, upgrade_available= and one
+# version= line per newer version: the newer versions of the branch (oldest first), then the
+# latest of the next branch. Names that are not plain numbers (SNAPSHOT, -rc) are skipped.
+# shellcheck disable=SC2016  # awk fields such as $2 must not expand in the shell
+AWK_VERSIONS='
+function cmp(x, y,   i, p, q, nx, ny, ax, ay, m) {
+	nx = split(x, ax, ".")
+	ny = split(y, ay, ".")
+	m = (nx > ny) ? nx : ny
+	for (i = 1; i <= m; i++) {
+		p = (i <= nx) ? ax[i] + 0 : 0
+		q = (i <= ny) ? ay[i] + 0 : 0
+		if (p != q) return (p > q) ? 1 : -1
+	}
+	return 0
+}
+function branch_of(v,   a) { split(v, a, "."); return a[1] "." a[2] }
+function add(v,   i) {
+	for (i = 1; i <= nv; i++) if (vers[i] == v) return
+	nv++
+	vers[nv] = v
+}
+BEGIN { FS = "\t"; nv = 0; nb = ""; nlatest = ""; lat = "" }
+$2 !~ /^[0-9]+(\.[0-9]+)+$/ { next }
+{
+	b = branch_of($2)
+	if ($1 == "L") {
+		if (b == br) lat = $2
+		else if (cmp(b, br) > 0 && (nb == "" || cmp(b, nb) < 0)) { nb = b; nlatest = $2 }
+	}
+	d = cmp($2, cur)
+	if (b == br && (d > 0 || (rc == 1 && d == 0))) add($2)
+}
+END {
+	for (i = 2; i <= nv; i++) {
+		v = vers[i]
+		for (j = i - 1; j >= 1 && cmp(vers[j], v) > 0; j--) vers[j + 1] = vers[j]
+		vers[j + 1] = v
+	}
+	if (lat == "") lat = (nv > 0) ? vers[nv] : cur
+	print "latest_in_branch=" lat
+	print "upgrade_available=" ((nv > 0 || nlatest != "") ? "yes" : "no")
+	for (i = 1; i <= nv; i++) print "version=" vers[i]
+	if (nlatest != "") print "version=" nlatest
+}'
+
+# versions_report: the light check output without the cache line; fails when the release data
+# cannot be read.
+versions_report() {
+	local dump branch cur rcflag
+	cur=$(current_release)
 	dump=$(owut dump --repositories-mode disable) || return 1
 	branch=$(jsonfilter -s "$dump" -e '@.release.branch' 2> /dev/null) || return 1
 	[ -n "$branch" ] || return 1
-	latest=$(jsonfilter -s "$dump" -e "@.release.branches[\"$branch\"].latest" 2> /dev/null) || return 1
+	printf 'current_version=%s\n' "$cur"
+	printf 'current_branch=%s\n' "$branch"
+	# A release candidate compares by its number (the final release of it is newer); a snapshot has
+	# no number to compare with, so it gets no version list.
+	rcflag=0
+	case $cur in
+		*-rc[0-9]*) rcflag=1; cur=${cur%%-rc*} ;;
+	esac
+	if ! valid_version "$cur"; then
+		printf 'latest_in_branch=\nupgrade_available=no\n'
+		return 0
+	fi
+	{
+		jsonfilter -s "$dump" -e '@.release.branches[*].versions[*]' 2> /dev/null | awk '{ print "V\t" $0 }'
+		jsonfilter -s "$dump" -e '@.release.branches[*].latest' 2> /dev/null | awk '{ print "L\t" $0 }'
+	} | awk -v cur="$cur" -v br="$branch" -v rc="$rcflag" "$AWK_VERSIONS"
+}
+
+# versions_load <refresh 0|1> <file>: writes the light check output into the file, from the cache
+# when it is young; sets VERSIONS_STATE.
+versions_load() {
+	local key body
+	key=$(current_release)
+	[ -n "$key" ] || key=unknown
+	if [ "$1" = 0 ] && cache_read versions "$key" "$VERSIONS_TTL" > "$2"; then
+		VERSIONS_STATE=hit
+		return 0
+	fi
+	VERSIONS_STATE=miss
+	body=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	if ! versions_report > "$body"; then
+		rm -f "$body"
+		return 1
+	fi
+	cache_write versions "$key" "$body"
+	cat "$body" > "$2"
+	rm -f "$body"
+}
+
+# default_version: the latest release of the current branch, from the release data; the current
+# version when nothing newer exists.
+default_version() {
+	local tmp latest
+	tmp=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	if ! versions_load 0 "$tmp"; then
+		rm -f "$tmp"
+		return 1
+	fi
+	latest=$(sed -n 's/^latest_in_branch=//p' "$tmp")
+	rm -f "$tmp"
+	[ -n "$latest" ] || latest=$(current_release)
 	valid_version "$latest" || return 1
 	printf '%s\n' "$latest"
 }
 
+# ---------- build and size check ----------
+# Shared by test-build and upgrade, so the test build is exactly the step the upgrade runs.
+
+# Set to 1 by test-build: the size lines are printed as soon as they are known.
+SHOW_SIZES=0
+
+# build_image <version> <image file>: collects the image packages, estimates the size, checks the
+# memory, runs "owut check" and "owut download" (repositories disabled) and compares the exact size
+# with the flash capacity. Exits on failures; returns 3 when the image does not fit (the image is
+# removed then). Otherwise the image stays at the path; IMAGE_FILE is removed by the EXIT trap.
+build_image() {
+	local version="$1" image_file="$2" current image
+	current=$(current_release)
+	image=$(image_packages) || die 1 'cannot collect the image packages'
+	size_collect "$image"
+	if [ "$SHOW_SIZES" = 1 ]; then size_print; fi
+	ram_check
+	set -- --clean-slate --init-script "$INIT_SCRIPT" --repositories-mode disable
+	[ -z "$image" ] || set -- "$@" --add "$(printf '%s' "$image" | tr '\n' ' ' | sed 's/ $//')"
+	if [ "$version" = "$current" ]; then set -- "$@" --force; fi
+	owut check "$@" --version-to "$version" || die 1 'owut check failed'
+	image_cleanup "$image_file"
+	# The image lives in RAM: remove it on every failure exit.
+	IMAGE_FILE=$image_file
+	trap 'image_cleanup "$IMAGE_FILE"; lock_release' EXIT
+	owut download --version-to "$version" --image "$image_file" "$@" || die 1 'firmware download failed'
+	[ -s "$image_file" ] || die 1 'firmware was not produced'
+	size_check_image "$image_file"
+}
+
 # ---------- commands ----------
+
+# board_name: the model id of the router (like "vendor,model"), empty when unknown.
+board_name() {
+	local name board
+	name=$(cat "$ROOT/tmp/sysinfo/board_name" 2> /dev/null || :)
+	if [ -z "$name" ]; then
+		board=$(ubus call system board 2> /dev/null) || board=
+		[ -z "$board" ] || name=$(jsonfilter -s "$board" -e '@.board_name' 2> /dev/null) || name=
+	fi
+	printf '%s' "$name"
+}
+
+# release_name: the full release text, for example "OpenWrt 25.12.5 r12345-abcdef".
+release_name() {
+	sed -n "s/^DISTRIB_DESCRIPTION='\(.*\)'$/\1/p" "$ROOT/etc/openwrt_release" 2> /dev/null || :
+}
 
 cmd_status() {
 	printf 'phase=%s\n' "$(phase)"
 	printf 'release=%s\n' "$(current_release)"
+	printf 'release_name=%s\n' "$(release_name)"
+	printf 'board=%s\n' "$(board_name)"
+	printf 'baked=%s\n' "$(uci -q get openwrt-upgrade.main.image_package 2> /dev/null | wc -w | tr -d ' ')"
+	printf 'capacity=%s\n' "$(flash_capacity)"
+	printf 'check_on_open=%s\n' "$(setting check_on_open 1)"
 	printf 'packages=%s\n' "$(if [ -f "$PROFILE" ]; then wc -l < "$PROFILE" | tr -d ' '; else printf 0; fi)"
 	printf 'autosave=%s\n' "$(setting autosave 1)"
 	printf 'target_version=%s\n' "$(cat "$TARGET_FILE" 2>/dev/null || :)"
@@ -1208,40 +1372,52 @@ cmd_init() {
 	rm -f "$tmp"
 }
 
+# check [--refresh]: the light check. It only looks whether newer firmware exists: no image is
+# built and nothing is downloaded. Needs no lock and works in any phase.
 cmd_check() {
-	local version="${1-}" image image_file current rc=0
+	local tmp refresh=0
+	case ${1-} in
+		'') ;;
+		--refresh) refresh=1 ;;
+		*) die 2 'usage: openwrt-upgrade check [--refresh]' ;;
+	esac
+	[ $# -le 1 ] || die 2 'usage: openwrt-upgrade check [--refresh]'
+	tmp=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	if ! versions_load "$refresh" "$tmp"; then
+		rm -f "$tmp"
+		die 1 'cannot read the release data'
+	fi
+	cat "$tmp"
+	rm -f "$tmp"
+	printf 'cache=%s\n' "$VERSIONS_STATE"
+}
+
+# test-build [version]: builds the image and checks the size, the memory and the flash capacity;
+# flashes nothing and keeps nothing. Default version: the latest of the current branch.
+cmd_test_build() {
+	local version="${1-}" image_file rc=0
+	[ $# -le 1 ] || die 2 'usage: openwrt-upgrade test-build [version]'
 	[ -z "$version" ] || valid_version "$version" || die 2 'invalid target version'
-	# The check downloads the image, so it takes the lock and needs the same idle phase as upgrade.
+	# The build downloads the image, so it takes the lock and needs the same idle phase as upgrade.
 	lock_acquire
 	[ "$(phase)" = idle ] || die 4 'another upgrade is pending'
 	if [ -z "$version" ]; then
 		version=$(default_version) || die 1 'cannot find the latest release of the current branch'
 	fi
-	current=$(current_release)
-	image=$(image_packages) || die 1 'cannot collect the image packages'
-	size_collect "$image"
-	size_print
-	ram_check
-	set -- --clean-slate --init-script "$INIT_SCRIPT" --repositories-mode disable
-	[ -z "$image" ] || set -- "$@" --add "$(printf '%s' "$image" | tr '\n' ' ' | sed 's/ $//')"
-	if [ "$version" = "$current" ]; then set -- "$@" --force; fi
-	owut check "$@" --version-to "$version" || die 1 'owut check failed'
-	# The image is removed after the check; upgrade downloads it again.
 	image_file=${OU_IMAGE:-/tmp/openwrt-upgrade-firmware.bin}
-	image_cleanup "$image_file"
-	IMAGE_FILE=$image_file
-	trap 'image_cleanup "$IMAGE_FILE"; lock_release' EXIT
-	owut download --version-to "$version" --image "$image_file" "$@" || die 1 'firmware download failed'
-	[ -s "$image_file" ] || die 1 'firmware was not produced'
-	size_check_image "$image_file" || rc=$?
+	SHOW_SIZES=1
+	build_image "$version" "$image_file" || rc=$?
 	printf 'target_version=%s\n' "$version"
 	printf 'image_size=%s\n' "$SIZE_IMAGE"
 	printf 'fits=%s\n' "$(fits_of "$SIZE_IMAGE" "$SIZE_CAP")"
+	printf 'ram=%s\n' "$RAM_STATE"
+	# The image is removed after the test; upgrade builds it again.
+	image_cleanup "$image_file"
 	return "$rc"
 }
 
 cmd_upgrade() {
-	local version current backup_id image image_file
+	local version current backup_id image_file
 	[ $# = 1 ] || die 2 'usage: openwrt-upgrade upgrade <version>'
 	version=$1
 	valid_version "$version" || die 2 'invalid target version'
@@ -1253,21 +1429,10 @@ cmd_upgrade() {
 	rm -f "$WARNINGS" "$RESULT" "$PENDING" "$RESTORE_RETRIES"
 	current=$(current_release)
 	backup_id="$version-$(date +%s)"
-	image=$(image_packages) || die 1 'cannot collect the image packages'
-	size_collect "$image"
-	ram_check
-	set -- --clean-slate --init-script "$INIT_SCRIPT" --repositories-mode disable
-	[ -z "$image" ] || set -- "$@" --add "$(printf '%s' "$image" | tr '\n' ' ' | sed 's/ $//')"
-	if [ "$version" = "$current" ]; then set -- "$@" --force; fi
 	image_file=${OU_IMAGE:-/tmp/openwrt-upgrade-firmware.bin}
-	image_cleanup "$image_file"
-	# The image lives in RAM: remove it on every failure exit; success keeps it for the flash.
-	IMAGE_FILE=$image_file
-	trap 'image_cleanup "$IMAGE_FILE"; lock_release' EXIT
-	owut download --version-to "$version" --image "$image_file" "$@" || die 1 'firmware download failed'
-	[ -s "$image_file" ] || die 1 'firmware was not produced'
-	# An image that does not fit stops here: before the hooks, phase still idle, image removed by the trap.
-	size_check_image "$image_file" || exit 3
+	# The same build and size steps as test-build; success keeps the image for the flash. An image
+	# that does not fit stops here: before the hooks, phase still idle, image removed by the trap.
+	build_image "$version" "$image_file" || exit 3
 	profile_update
 	FROM_RELEASE=$current
 	TO_RELEASE=$version
@@ -1567,6 +1732,7 @@ main() {
 		hooks) cmd_hooks ;;
 		hook) cmd_hook "$@" ;;
 		check) cmd_check "$@" ;;
+		test-build) cmd_test_build "$@" ;;
 		upgrade) cmd_upgrade "$@" ;;
 		firstboot) cmd_firstboot ;;
 		resume) cmd_resume ;;
@@ -1577,7 +1743,7 @@ main() {
 		detect) sh "$LIBEXEC/detect" ;;
 		save) cmd_save ;;
 		init) cmd_init ;;
-		*) die 2 'usage: openwrt-upgrade {status|packages|add|remove|image|analyze|hooks|hook|check|upgrade|firstboot|resume|restore|retry|log|detect|save|daemon}' ;;
+		*) die 2 'usage: openwrt-upgrade {status|packages|add|remove|image|analyze|hooks|hook|check|test-build|upgrade|firstboot|resume|restore|retry|log|detect|save|daemon}' ;;
 	esac
 }
 

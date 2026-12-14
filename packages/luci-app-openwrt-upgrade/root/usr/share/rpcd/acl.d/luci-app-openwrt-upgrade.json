@@ -3,7 +3,7 @@
 		"description": "Grant access to manage openwrt-upgrade via LuCI",
 		"read": {
 			"ubus": {
-				"openwrt-upgrade": [ "status", "packages", "hooks", "hook_get", "log", "job_status", "analyze", "check" ]
+				"openwrt-upgrade": [ "status", "packages", "hooks", "hook_get", "log", "job_status", "analyze", "check", "test_build" ]
 			},
 			"uci": [ "openwrt-upgrade" ]
 		},
