@@ -31,7 +31,7 @@ function resultText(data) {
 	default:         text = _('No upgrade has run yet.');
 	}
 	if (data.from_release && data.target_version)
-		text += ' ' + _('%s to %s.').format(data.from_release, data.target_version);
+		text += ' ' + _('From %s to %s.').format(data.from_release, data.target_version);
 	return text;
 }
 
@@ -53,7 +53,7 @@ return view.extend({
 		var idle = data.phase == 'idle';
 		var input = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': _('latest of the current series'), 'style': 'width:14em' });
 		var checkBtn = E('button', { 'class': 'btn cbi-button cbi-button-action' }, _('Check'));
-		var upgradeBtn = E('button', { 'class': 'btn cbi-button cbi-button-negative', 'disabled': 'disabled' }, _('Upgrade'));
+		var upgradeBtn = E('button', { 'class': 'btn cbi-button cbi-button-negative', 'disabled': 'disabled' }, _('Upgrade now'));
 		var reason = E('div', { 'class': 'cbi-value-description' }, '');
 		var result = E('div', {});
 		var checked = null;
@@ -72,12 +72,12 @@ return view.extend({
 				row(_('Image size'), common.bytes(chk.image_size)),
 				row(_('Estimated size'), common.bytes(chk.estimate)),
 				row(_('Flash capacity'), common.bytes(chk.capacity)),
-				row(_('Baked into the image'), baked.length ? baked.join(', ') : _('nothing extra')),
-				row(_('Restored after the flash'), restored.length ? restored.join(', ') : _('nothing'))
+				row(_('Baked into the image'), baked.length ? baked.join(', ') : _('none')),
+				row(_('Restored after the flash'), restored.length ? restored.join(', ') : _('none'))
 			]));
 			checked = { version: chk.target_version, baked: baked, restored: restored };
 			upgradeBtn.disabled = !ok;
-			reason.textContent = ok ? '' : _('The image does not fit into the flash. Move baked packages to restore on the Packages page.');
+			reason.textContent = ok ? '' : _('The image does not fit into the flash. On the Packages page, switch some baked packages to restore after the flash.');
 		}
 
 		function doCheck() {
@@ -115,8 +115,8 @@ return view.extend({
 				return;
 			ui.showModal(_('Upgrade the router?'), [
 				E('p', {}, _('The router downloads the image, flashes it and reboots. This page loses the connection until it is back.')),
-				E('p', {}, [ E('strong', {}, _('Baked into the image: ')), checked.baked.join(', ') || _('nothing extra') ]),
-				E('p', {}, [ E('strong', {}, _('Restored after the flash: ')), checked.restored.join(', ') || _('nothing') ]),
+				E('p', {}, [ E('strong', {}, _('Baked into the image') + ': '), checked.baked.join(', ') || _('none') ]),
+				E('p', {}, [ E('strong', {}, _('Restored after the flash') + ': '), checked.restored.join(', ') || _('none') ]),
 				E('div', { 'class': 'right' }, [
 					E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')), ' ',
 					E('button', {
@@ -132,7 +132,7 @@ return view.extend({
 								ui.awaitReconnect();
 							});
 						})
-					}, _('Upgrade'))
+					}, _('Upgrade now'))
 				])
 			]);
 		}

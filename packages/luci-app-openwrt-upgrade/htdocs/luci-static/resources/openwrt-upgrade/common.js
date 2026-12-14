@@ -14,12 +14,17 @@ return baseclass.extend({
 	status:        declare('status'),
 	packages:      declare('packages'),
 	hooks:         declare('hooks'),
+	hookGet:       declare('hook_get', [ 'name' ]),
 	log:           declare('log', [ 'lines' ]),
-	analyze:       declare('analyze'),
+	analyze:       declare('analyze', [ 'refresh' ]),
 	check:         declare('check', [ 'version' ]),
 	packageAdd:    declare('package_add', [ 'name' ]),
 	packageRemove: declare('package_remove', [ 'name' ]),
 	imageSet:      declare('image_set', [ 'name', 'image' ]),
+	hookSave:      declare('hook_save', [ 'name', 'content' ]),
+	hookDelete:    declare('hook_delete', [ 'name' ]),
+	hookRestore:   declare('hook_restore', [ 'name' ]),
+	hookEnable:    declare('hook_enable', [ 'name', 'enabled' ]),
 	upgrade:       declare('upgrade', [ 'version' ]),
 	retry:         declare('retry'),
 	resume:        declare('resume'),
@@ -31,7 +36,7 @@ return baseclass.extend({
 		// Exit 75 also means an unreachable repository; only the lock text maps to the generic line.
 		case 'busy':    return (err.message && !/another operation/i.test(err.message)) ? err.message : _('Another operation is still running. Try again when it finishes.');
 		case 'too_big': return _('The image does not fit.') + text;
-		case 'phase':   return _('An upgrade is in progress or waiting for the first boot.') + text;
+		case 'phase':   return _('An upgrade is in progress or is waiting for the first boot.') + text;
 		case 'invalid': return _('Invalid input.') + text;
 		default:        return (err && (err.message || err.code)) || _('Unknown error');
 		}
@@ -81,7 +86,7 @@ return baseclass.extend({
 
 	bytes: function (v) {
 		var n = parseInt(v, 10);
-		return isNaN(n) ? _('unknown') : (n / 1048576).toFixed(1) + ' MiB';
+		return isNaN(n) ? _('unknown') : _('%s MiB').format((n / 1048576).toFixed(1));
 	},
 
 	notify: function (text, level) {

@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.5.0-r6 - 2026-12-14
+
+- Packages page: baked packages are whole green rows (works in the light and dark LuCI themes). The list of baked
+  packages is no longer in Settings; baking is chosen on the Packages page only.
+- Metapackages: only top-level packages are listed. Their dependencies are counted in every size (a shared
+  dependency once) and can be shown as a tree with the new **Show dependencies** checkbox. Names are resolved
+  through `provides`, so a name such as `libelf` is no longer reported as third-party. `analyze` rows are now
+  `P` (package) and `D` (dependency) lines, and `analyze` prints `total_size=`, `restore_size=` and
+  `stock_source=`.
+- The package analysis is cached in RAM until a package, the profile, the image list, a hook or an option changes,
+  or one hour passes. `openwrt-upgrade analyze --refresh` and the new **Recalculate** button recompute it;
+  `analyze` ends with `cache=hit` or `cache=miss`.
+- Hooks: new **Hooks** page with a help text, an editor and a template. You can create a hook from scratch, edit a
+  built-in hook (a user copy overrides it, **Reset to default** removes the copy), delete any hook (a built-in
+  hook is hidden and disabled and can be restored) and switch hooks on and off at once. New commands
+  `hook show|save|delete|restore|enable|disable`, UCI list `deleted_hook`; `hooks` now reports
+  `builtin|user|override` and `enabled|disabled|deleted`.
+- The image size estimate counts dependencies of packages that move between the image and the restore list.
+- All texts of the LuCI app were reviewed in English and Russian; fixes include "Warnings: %d" (no more "1 warnings"),
+  separate wording for the **Upgrade now** button and the menu item, and one Russian term per concept.
+
 ## 0.4.1-r5 - 2026-12-14
 
 - Fix: `check` and a failed `upgrade` now also remove the files `owut` writes next to the image

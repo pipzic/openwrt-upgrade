@@ -27,6 +27,10 @@ RESULT=$CONFIG/result
 PENDING=$CONFIG/firstboot-pending
 RESTORE_RETRIES=$CONFIG/restore-retries
 LOCKDIR=$ROOT/var/run/openwrt-upgrade.lock
+# The analysis cache lives in RAM only (see "analysis cache" below).
+CACHE=$ROOT/var/run/openwrt-upgrade/cache
+# The apk 3 text database of the installed packages.
+INSTALLED=$ROOT/lib/apk/db/installed
 # Path of the init script inside the image; it is a path on the router, not under OU_ROOT.
 INIT_SCRIPT=/usr/libexec/openwrt-upgrade/firstboot
 
@@ -148,8 +152,32 @@ lock_acquire() {
 }
 
 # ---------- hooks ----------
+# A hook is a file NN-name. Built-in hooks ship in HOOKS_BUILTIN (owned by a package); user hooks
+# live in HOOKS_USER (kept through a flash). A user file with the name of a built-in one overrides
+# it. A built-in hook cannot be removed for good (apk would bring the file back), so "deleting"
+# it adds its name (without the NN- prefix) to the UCI list deleted_hook.
 
-hook_names() {
+# uci_list_has <option> <value>: true when the UCI list option holds the value.
+uci_list_has() {
+	local item
+	for item in $(uci -q get "openwrt-upgrade.main.$1" 2> /dev/null || :); do
+		[ "$item" != "$2" ] || return 0
+	done
+	return 1
+}
+
+uci_list_add() {
+	uci_list_has "$1" "$2" || uci add_list "openwrt-upgrade.main.$1=$2"
+	uci commit openwrt-upgrade
+}
+
+uci_list_del() {
+	if uci_list_has "$1" "$2"; then uci -q del_list "openwrt-upgrade.main.$1=$2" || :; fi
+	uci commit openwrt-upgrade
+}
+
+# hook_all_names: the file names of all hooks, deleted ones included.
+hook_all_names() {
 	local dir file name
 	for dir in "$HOOKS_BUILTIN" "$HOOKS_USER"; do
 		for file in "$dir"/*; do
@@ -163,16 +191,51 @@ hook_names() {
 	done | LC_ALL=C sort -u
 }
 
-hook_source() { if [ -f "$HOOKS_USER/$1" ]; then printf 'user\n'; else printf 'builtin\n'; fi; }
+hook_deleted() { uci_list_has deleted_hook "${1#??-}"; }
+
+# hook_names: the hooks that run.
+hook_names() {
+	local name
+	for name in $(hook_all_names); do
+		if hook_deleted "$name"; then continue; fi
+		printf '%s\n' "$name"
+	done
+}
+
+# hook_source <file name>: builtin, user (no built-in file of that name) or override (a user copy of a built-in hook).
+hook_source() {
+	if [ ! -f "$HOOKS_USER/$1" ]; then
+		printf 'builtin\n'
+	elif [ -f "$HOOKS_BUILTIN/$1" ]; then
+		printf 'override\n'
+	else
+		printf 'user\n'
+	fi
+}
 
 hook_path() { if [ -f "$HOOKS_USER/$1" ]; then printf '%s\n' "$HOOKS_USER/$1"; else printf '%s\n' "$HOOKS_BUILTIN/$1"; fi; }
 
-hook_disabled() {
-	local short="${1#??-}" item
-	for item in $(uci -q get openwrt-upgrade.main.disabled_hook 2>/dev/null || :); do
-		[ "$item" != "$short" ] || return 0
+hook_disabled() { uci_list_has disabled_hook "${1#??-}"; }
+
+# hook_resolve <name or file name>: prints the file name of an existing hook.
+hook_resolve() {
+	local name
+	case $1 in '' | *[!A-Za-z0-9._-]*) return 1 ;; esac
+	for name in $(hook_all_names); do
+		if [ "$name" = "$1" ] || [ "${name#??-}" = "$1" ]; then
+			printf '%s\n' "$name"
+			return 0
+		fi
 	done
 	return 1
+}
+
+# valid_hook_file <file name>: NN-name, the name made of a-z 0-9 _ - and starting with a letter or digit.
+# The letters are listed: a range such as a-z depends on the locale in some shells.
+valid_hook_file() {
+	case $1 in [0-9][0-9]-[abcdefghijklmnopqrstuvwxyz0123456789]*) ;; *) return 1 ;; esac
+	case ${1#??-} in *[!abcdefghijklmnopqrstuvwxyz0123456789_-]*) return 1 ;; esac
+	[ "${#1}" -le 64 ]
 }
 
 # hook_log <name> <file>: copies the output of a hook into the log; "warning:" lines also
@@ -327,6 +390,288 @@ image_packages() {
 	rm -f "$out"
 }
 
+# ---------- package graph ----------
+# The awk programs below read the apk 3 text database (records separated by blank lines: P: name,
+# I: installed size, S: file size, D: dependencies, p: provides). A dependency is resolved through
+# the package names and through the provides of the installed packages; version constraints, "!"
+# conflicts and names that nothing provides are ignored. Dependencies that belong to the stock
+# image are left out of every closure.
+#!NOTE: the awk code has no single quotes, because it lives in a shell variable.
+AWK_GRAPH='
+function strip(t,   i, c) {
+	if (substr(t, 1, 1) == "!") return ""
+	for (i = 1; i <= length(t); i++) {
+		c = substr(t, i, 1)
+		if (c == "<" || c == ">" || c == "=" || c == "~") return substr(t, 1, i - 1)
+	}
+	return t
+}
+function load_db(file,   line, k, v, p, n, i, d, parts, tok, acc) {
+	split("", order); split("", names); split("", isize); split("", fsize); split("", deps)
+	split("", provs); split("", prov); split("", children)
+	split("", stock); split("", incl); split("", all); split("", rs); split("", bk)
+	p = ""
+	n_order = 0
+	while ((getline line < file) > 0) {
+		if (line == "") { p = ""; continue }
+		k = substr(line, 1, 2)
+		v = substr(line, 3)
+		if (k == "P:") { p = v; n_order++; order[n_order] = p; names[p] = 1 }
+		else if (p == "") continue
+		else if (k == "I:") isize[p] = v
+		else if (k == "S:") fsize[p] = v
+		else if (k == "D:") deps[p] = v
+		else if (k == "p:") provs[p] = v
+	}
+	close(file)
+	for (i = 1; i <= n_order; i++) prov[order[i]] = order[i]
+	for (i = 1; i <= n_order; i++) {
+		p = order[i]
+		n = split(provs[p], parts, " ")
+		for (d = 1; d <= n; d++) {
+			tok = strip(parts[d])
+			if (tok != "" && !(tok in prov)) prov[tok] = p
+		}
+	}
+	for (i = 1; i <= n_order; i++) {
+		p = order[i]
+		acc = " "
+		n = split(deps[p], parts, " ")
+		for (d = 1; d <= n; d++) {
+			tok = strip(parts[d])
+			if (tok == "" || !(tok in prov)) continue
+			tok = prov[tok]
+			if (tok == p || index(acc, " " tok " ")) continue
+			acc = acc tok " "
+		}
+		children[p] = acc
+	}
+}
+function load_set(file, arr,   l) {
+	while ((getline l < file) > 0) if (l != "") arr[l] = 1
+	close(file)
+}
+function res(n) { return (n in prov) ? prov[n] : n }
+function num(x) { return (x == "" || x == "unknown") ? "unknown" : sprintf("%.0f", x) }
+# One root at a time: incl holds its closure, dout the tree rows (depth first; a package that was
+# already expanded under this root appears again as a leaf), si and ss the summed sizes.
+function start_root(r) { top = r; split("", incl); ncl = 0; si = 0; ss = 0; dout = "" }
+function mark(d) {
+	all[d] = 1
+	if (curmode == "baked") bk[d] = 1
+	else rs[d] = 1
+}
+function walk(pkg, depth,   s, j, d) {
+	s = children[pkg]
+	while (s != "" && s != " ") {
+		s = substr(s, 2)
+		j = index(s, " ")
+		d = substr(s, 1, j - 1)
+		s = substr(s, j)
+		if (d == top || (d in stock)) continue
+		dout = dout "D\t" top "\t" depth "\t" d "\t" num((d in isize) ? isize[d] : "") "\n"
+		if (!(d in incl)) {
+			incl[d] = 1
+			ncl++
+			if (d in isize) si += isize[d]
+			if (d in fsize) ss += fsize[d]
+			mark(d)
+			walk(d, depth + 1)
+		}
+	}
+}
+'
+
+# stage 1 of the analysis: "name<TAB>package it resolves to" for every row name.
+AWK_RESOLVE='
+BEGIN {
+	load_db(db)
+	while ((getline l < rowsf) > 0) if (l != "") printf "%s\t%s\n", l, res(l)
+}'
+
+# stage 2: the rows. P: name, mode, size, in profile, source, number of dependencies, file size.
+# D: top-level package, depth, dependency, size. A package that another row pulls in is no row of
+# its own (unless it is baked on purpose); every size counts a package once.
+AWK_ROWS='
+BEGIN {
+	split("", image); split("", prof); split("", src)
+	split("", rowset); split("", taken); split("", cm)
+	load_db(db)
+	load_set(stockf, stock)
+	load_set(imagef, image)
+	load_set(proff, prof)
+	while ((getline l < srcf) > 0) { split(l, a, "\t"); src[a[1]] = a[2] }
+	nrow = 0
+	while ((getline l < rowsf) > 0) if (l != "") { nrow++; row[nrow] = l; rowset[l] = 1 }
+	nk = 0
+	for (i = 1; i <= nrow; i++) {
+		r = row[i]
+		real[r] = res(r)
+		if (real[r] != r && (real[r] in rowset)) continue
+		if (real[r] in taken) continue
+		taken[real[r]] = 1
+		nk++
+		kept[nk] = r
+	}
+	for (k = 1; k <= nk; k++) {
+		r = kept[k]
+		t = real[r]
+		curmode = (r in image) ? "baked" : "restore"
+		start_root(t)
+		mark(t)
+		walk(t, 1)
+		pout[r] = dout
+		pcnt[r] = ncl
+		tot_i[r] = (t in isize) ? isize[t] + si : "unknown"
+		tot_s[r] = (t in fsize) ? fsize[t] + ss : "unknown"
+		for (d in incl) cm[t SUBSEP d] = 1
+	}
+	for (k = 1; k <= nk; k++) {
+		r = kept[k]
+		t = real[r]
+		cov = 0
+		if (!(r in image)) {
+			for (j = 1; j <= nk; j++) {
+				t2 = real[kept[j]]
+				if (t2 != t && ((t2 SUBSEP t) in cm) && !((t SUBSEP t2) in cm)) { cov = 1; break }
+			}
+		}
+		if (cov) continue
+		printf "P\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n", r, ((r in image) ? "baked" : "restore"), num(tot_i[r]), ((r in prof) ? "yes" : "no"), ((r in src) ? src[r] : "third-party"), pcnt[r], num(tot_s[r])
+		printf "%s", pout[r]
+	}
+	ti = 0
+	for (d in all) if (d in isize) ti += isize[d]
+	ri = 0
+	for (d in rs) if (!(d in bk) && (d in isize)) ri += isize[d]
+	printf "total_size=%.0f\nrestore_size=%.0f\n", ti, ri
+}'
+
+# the stock image: the closure of the default packages (rootsf).
+AWK_STOCK='
+BEGIN {
+	load_db(db)
+	curmode = "restore"
+	while ((getline l < rootsf) > 0) if (l != "") { r = res(l); start_root(r); mark(r); walk(r, 1) }
+	for (d in all) print d
+}'
+
+# the size estimate: "remove <package> <size>" for packages of the current image that move to
+# restore, "add <package> <file size>" for packages the image gets (the size is "-" when unknown).
+AWK_EST='
+BEGIN {
+	split("", rom)
+	load_db(db)
+	load_set(stockf, stock)
+	while ((getline l < romf) > 0) { split(l, a, " "); rom[a[1]] = a[2] }
+	curmode = "restore"
+	while ((getline l < proff) > 0) if (l != "") { r = res(l); if (r in stock) continue; start_root(r); mark(r); walk(r, 1) }
+	curmode = "baked"
+	while ((getline l < imagef) > 0) if (l != "") { r = res(l); if (r in stock) continue; start_root(r); mark(r); walk(r, 1) }
+	for (p in rs) if (!(p in bk) && (p in rom)) print "remove", p, rom[p]
+	for (p in bk) if (!(p in rom)) print "add", p, ((p in fsize) ? fsize[p] : "-")
+}'
+
+# stock_defaults: the default and device packages of this router from the firmware profile of the
+# release (profiles.json). The list is kept in RAM per release: it cannot change within a boot.
+stock_defaults() {
+	local rel file board version target profile tmp url
+	rel=$(current_release)
+	case $rel in '' | *[!A-Za-z0-9._-]*) return 1 ;; esac
+	file=$CACHE/defaults.$rel
+	if [ -s "$file" ]; then
+		cat "$file"
+		return 0
+	fi
+	board=$(ubus call system board 2> /dev/null) || return 1
+	version=$(jsonfilter -s "$board" -e '@.release.version' 2> /dev/null) || return 1
+	target=$(jsonfilter -s "$board" -e '@.release.target' 2> /dev/null) || return 1
+	profile=$(jsonfilter -s "$board" -e '@.board_name' 2> /dev/null | tr ',' '_') || return 1
+	[ -n "$version" ] && [ -n "$target" ] && [ -n "$profile" ] || return 1
+	case "$version:$target:$profile" in *[!A-Za-z0-9._:/-]*) return 1 ;; esac
+	url=https://downloads.openwrt.org/releases/$version/targets/$target/profiles.json
+	tmp=$(mktemp -d "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	if ! wget -q -T 20 -O "$tmp/profiles.json" "$url" 2> /dev/null; then
+		rm -rf "$tmp"
+		return 1
+	fi
+	{
+		jsonfilter -i "$tmp/profiles.json" -e '@.default_packages[*]' 2> /dev/null || :
+		jsonfilter -i "$tmp/profiles.json" -e "@.profiles[\"$profile\"].device_packages[*]" 2> /dev/null || :
+	} | grep -v '^-' | awk '/^[A-Za-z0-9][A-Za-z0-9+_.-]*$/' | LC_ALL=C sort -u > "$tmp/list" || :
+	if [ ! -s "$tmp/list" ]; then
+		rm -rf "$tmp"
+		return 1
+	fi
+	mkdir -p "$CACHE"
+	if cp "$tmp/list" "$CACHE/defaults.new.$$"; then mv "$CACHE/defaults.new.$$" "$file" || rm -f "$CACHE/defaults.new.$$"; fi
+	cat "$tmp/list"
+	rm -rf "$tmp"
+}
+
+# Set by stock_set: where the stock package names come from, "defaults" or "image".
+STOCK_KIND=
+# stock_set <out file> <profile file>: the names of the packages of the stock image. Normally the
+# closure of the default packages; without them (no network) the packages of the running image
+# that the profile does not name. Packages the profile pulls in then count as stock.
+stock_set() {
+	local roots
+	roots=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	if stock_defaults > "$roots" 2> /dev/null && [ -s "$roots" ]; then
+		awk -v db="$INSTALLED" -v rootsf="$roots" "$AWK_GRAPH$AWK_STOCK" | LC_ALL=C sort -u > "$1"
+		STOCK_KIND=defaults
+	else
+		rom_packages | awk -v pf="$2" '
+			BEGIN { while ((getline l < pf) > 0) p[l] = 1 }
+			!($1 in p) { print $1 }' | LC_ALL=C sort -u > "$1"
+		STOCK_KIND=image
+	fi
+	rm -f "$roots"
+}
+
+# ---------- analysis cache ----------
+# The analysis (hooks, apk policy, the package graph) is slow, so its result is kept in RAM in
+# $CACHE/analyze.cache: a first line "<key> <time>", then the output. The key is the md5 of a
+# fingerprint: the modification time and size of everything the result is built from. An install,
+# removal, upgrade or pin changes the installed database or the world file; every change of the
+# profile, the image list, the hooks or the options (CLI, LuCI, an editor) changes one of the other
+# files, so no command has to invalidate the cache by hand. Things outside these files (a Docker
+# network that a hook reports) are covered by the time limit and by "analyze --refresh".
+CACHE_TTL=3600
+
+now() { printf '%s\n' "${OU_NOW:-$(date +%s)}"; }
+
+cache_key() {
+	local f
+	{
+		for f in "$INSTALLED" "$ROM_DB" "$WORLD" "$PROFILE" "$ROOT/etc/config/openwrt-upgrade" "$ROOT/etc/openwrt_release" \
+			"$ROOT/etc/apk/repositories.d"/*.list "$HOOKS_BUILTIN"/* "$HOOKS_USER"/*; do
+			[ -f "$f" ] || continue
+			printf '%s %s %s\n' "$f" "$(date -r "$f" +%s)" "$(wc -c < "$f" | tr -d ' ')"
+		done
+	} | md5sum | { read -r sum _; printf '%s\n' "$sum"; }
+}
+
+# cache_read <name> <key>: prints the cached output when the key matches and the entry is young.
+cache_read() {
+	local file="$CACHE/$1.cache" k t
+	[ -f "$file" ] || return 1
+	{ read -r k t; } < "$file" || return 1
+	[ "$k" = "$2" ] || return 1
+	case $t in '' | *[!0-9]*) return 1 ;; esac
+	[ $(($(now) - t)) -lt "$CACHE_TTL" ] || return 1
+	tail -n +2 "$file"
+}
+
+# cache_write <name> <key> <file>: stores the file as the output; a failure is not an error.
+cache_write() {
+	local file="$CACHE/$1.cache"
+	mkdir -p "$CACHE" 2> /dev/null || return 0
+	{ printf '%s %s\n' "$2" "$(now)"; cat "$3"; } > "$file.new.$$" 2> /dev/null || { rm -f "$file.new.$$"; return 0; }
+	mv "$file.new.$$" "$file" 2> /dev/null || rm -f "$file.new.$$"
+	return 0
+}
+
 # ---------- image size ----------
 # All sizes are bytes or the word "unknown". Arithmetic is done in awk, because the shell
 # integers of some 32-bit builds overflow above 2 GiB.
@@ -424,6 +769,7 @@ ROM_DB=$ROOT/rom/lib/apk/db/installed
 # rom_packages: "name size" per package of the running image (apk 3 text database; S: is the
 # size of the package file); "unknown" when a record has no S: field.
 rom_packages() {
+	[ -r "$ROM_DB" ] || return 0
 	awk '
 		function flush() { if (p != "") print p, (s == "" ? "unknown" : s); p = ""; s = "" }
 		/^P:/ { p = substr($0, 3) }
@@ -440,12 +786,12 @@ apk_file_size() {
 }
 
 # size_estimate <image set>: estimate of the new image in bytes, or "unknown". The estimate is
-# the current image, minus the package files of profile packages that the new image no longer
-# bakes (they are restored later), plus the package files of image packages that the current
-# image does not contain. Dependencies of added packages are not counted. It is a warning
-# only, never a refusal.
+# the current image, minus the package files of the profile packages (and their dependencies)
+# that the new image no longer bakes (they are restored later), plus the package files of the
+# image packages (and their dependencies) that the current image does not contain. Packages of
+# the stock image are never counted. It is a warning only, never a refusal.
 size_estimate() {
-	local cur tmp pkg size unknown=0
+	local cur tmp kind pkg size unknown=0
 	cur=$(current_image_size)
 	if [ "$cur" = unknown ]; then
 		printf 'unknown\n'
@@ -460,32 +806,36 @@ size_estimate() {
 	printf '%s\n' "$1" > "$tmp/image"
 	{ cat "$PROFILE" 2> /dev/null || :; } > "$tmp/profile"
 	rom_packages > "$tmp/rom"
+	# analyze computes the stock set once and passes it on in STOCK_FILE.
+	if [ -n "${STOCK_FILE-}" ] && [ -r "$STOCK_FILE" ]; then
+		cp "$STOCK_FILE" "$tmp/stock"
+	else
+		stock_set "$tmp/stock" "$tmp/profile"
+	fi
+	awk -v db="$INSTALLED" -v stockf="$tmp/stock" -v romf="$tmp/rom" -v proff="$tmp/profile" -v imagef="$tmp/image" \
+		"$AWK_GRAPH$AWK_EST" > "$tmp/delta"
 	: > "$tmp/sizes"
-	awk -v profile="$tmp/profile" -v image="$tmp/image" '
-		BEGIN {
-			while ((getline l < profile) > 0) prof[l] = 1
-			while ((getline l < image) > 0) img[l] = 1
-		}
-		($1 in prof) && !($1 in img) { print "remove", $1, $2 }' "$tmp/rom" > "$tmp/removed"
-	while IFS=' ' read -r _ pkg size || [ -n "$pkg" ]; do
-		if is_number "$size"; then
-			printf 'size %s\n' "$size" >> "$tmp/sizes"
-		else
-			note "the size of the baked package $pkg in the current image is unknown"
-			unknown=1
-		fi
-	done < "$tmp/removed"
-	while IFS= read -r pkg || [ -n "$pkg" ]; do
-		[ -n "$pkg" ] || continue
-		if awk -v p="$pkg" '$1 == p { f = 1 } END { exit !f }' "$tmp/rom"; then continue; fi
-		size=$(apk_file_size "$pkg")
-		if [ -n "$size" ]; then
-			printf 'add %s\n' "$size" >> "$tmp/sizes"
-		else
-			note "the size of the package $pkg is unknown"
-			unknown=1
-		fi
-	done < "$tmp/image"
+	while read -r kind pkg size || [ -n "$kind" ]; do
+		case $kind in
+			remove)
+				if is_number "$size"; then
+					printf 'size %s\n' "$size" >> "$tmp/sizes"
+				else
+					note "the size of the baked package $pkg in the current image is unknown"
+					unknown=1
+				fi
+				;;
+			add)
+				[ "$size" != - ] || size=$(apk_file_size "$pkg")
+				if is_number "$size"; then
+					printf 'add %s\n' "$size" >> "$tmp/sizes"
+				else
+					note "the size of the package $pkg is unknown"
+					unknown=1
+				fi
+				;;
+		esac
+	done < "$tmp/delta"
 	if [ "$unknown" = 1 ]; then
 		printf 'unknown\n'
 	else
@@ -647,34 +997,181 @@ cmd_image() {
 	esac
 }
 
-# analyze: one tab separated row per package: name, baked|restore, size (unknown), in-profile yes|no and
-# source official|third-party; then the size lines and fits. The rows are what the LuCI app shows.
-cmd_analyze() {
-	local image tmp rows name mode size inprof source
-	image=$(image_packages) || die 1 'cannot collect the image packages'
-	tmp=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
-	rows=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
-	printf '%s\n' "$image" > "$tmp"
-	{ cat "$PROFILE" 2>/dev/null || :; } | awk -v image="$tmp" '
-		BEGIN { while ((getline p < image) > 0) if (p != "") baked[p] = 1 }
-		NF { seen[$0] = 1; printf "%s\t%s\tunknown\tyes\n", $0, ($0 in baked) ? "baked" : "restore" }
-		END { for (p in baked) if (!(p in seen)) printf "%s\tbaked\tunknown\tno\n", p }' | LC_ALL=C sort > "$rows"
-	while IFS="	" read -r name mode size inprof || [ -n "$name" ]; do
-		if is_official "$name"; then source=official; else source=third-party; fi
-		printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$mode" "$size" "$inprof" "$source"
-	done < "$rows"
-	rm -f "$tmp" "$rows"
-	size_collect "$image"
+# analyze_build <image set>: the output of analyze without the cache line.
+# P rows (tab separated): name, baked|restore, size (the package and its dependencies, installed
+# bytes or unknown), in profile yes|no, source official|third-party, number of dependencies, size
+# of the package files. D rows (the tree under the P row before them): top-level package, depth,
+# dependency, size. Then key=value lines: sizes, flash capacity, estimate, fits.
+analyze_build() {
+	local tmp name real source
+	tmp=$(mktemp -d "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	printf '%s\n' "$1" | awk NF > "$tmp/image"
+	{ cat "$PROFILE" 2> /dev/null || :; } | awk NF > "$tmp/profile"
+	cat "$tmp/profile" "$tmp/image" | LC_ALL=C sort -u > "$tmp/rows"
+	stock_set "$tmp/stock" "$tmp/profile"
+	STOCK_FILE=$tmp/stock
+	awk -v db="$INSTALLED" -v rowsf="$tmp/rows" "$AWK_GRAPH$AWK_RESOLVE" > "$tmp/real"
+	: > "$tmp/src"
+	while IFS="	" read -r name real || [ -n "$name" ]; do
+		if is_official "$real"; then source=official; else source=third-party; fi
+		printf '%s\t%s\n' "$name" "$source" >> "$tmp/src"
+	done < "$tmp/real"
+	awk -v db="$INSTALLED" -v rowsf="$tmp/rows" -v stockf="$tmp/stock" -v imagef="$tmp/image" -v proff="$tmp/profile" \
+		-v srcf="$tmp/src" "$AWK_GRAPH$AWK_ROWS"
+	printf 'stock_source=%s\n' "$STOCK_KIND"
+	size_collect "$1"
+	STOCK_FILE=
 	size_print
 	printf 'fits=%s\n' "$(fits_of "$SIZE_EST" "$SIZE_CAP")"
+	rm -rf "$tmp"
 }
 
+STOCK_FILE=
+
+# analyze [--refresh]: the result is cached (see "analysis cache"); --refresh recomputes it.
+# The last line says cache=hit or cache=miss.
+cmd_analyze() {
+	local refresh=0 key image body
+	case ${1-} in
+		'') ;;
+		--refresh) refresh=1 ;;
+		*) die 2 'usage: openwrt-upgrade analyze [--refresh]' ;;
+	esac
+	[ $# -le 1 ] || die 2 'usage: openwrt-upgrade analyze [--refresh]'
+	# The key is taken before the work starts: a change during the analysis makes the next call a miss.
+	key=$(cache_key)
+	if [ "$refresh" = 0 ] && cache_read analyze "$key"; then
+		printf 'cache=hit\n'
+		return 0
+	fi
+	image=$(image_packages) || die 1 'cannot collect the image packages'
+	body=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	analyze_build "$image" > "$body"
+	# A degraded (offline) stock set is not cached: the next call retries the download.
+	[ "$STOCK_KIND" = image ] || cache_write analyze "$key" "$body"
+	cat "$body"
+	rm -f "$body"
+	printf 'cache=miss\n'
+}
+
+# hook_state <file name>: deleted, disabled or enabled.
+hook_state() {
+	if hook_deleted "$1"; then
+		printf 'deleted\n'
+	elif hook_disabled "$1"; then
+		printf 'disabled\n'
+	else
+		printf 'enabled\n'
+	fi
+}
+
+# hooks: name (without the NN- prefix), builtin|user|override, enabled|disabled|deleted.
 cmd_hooks() {
-	local name state
-	for name in $(hook_names); do
-		if hook_disabled "$name"; then state=disabled; else state=enabled; fi
-		printf '%s\t%s\t%s\n' "${name#??-}" "$(hook_source "$name")" "$state"
+	local name
+	for name in $(hook_all_names); do
+		printf '%s\t%s\t%s\n' "${name#??-}" "$(hook_source "$name")" "$(hook_state "$name")"
 	done
+}
+
+HOOK_MAX=65536
+
+# Changes of hooks wait for an idle upgrade: a hook must not change while one runs.
+hook_write_begin() {
+	lock_acquire
+	case $(phase) in idle | failed) ;; *) die 4 'cannot change hooks during an upgrade' ;; esac
+}
+
+# hook show <name>: header lines (file, name, source, state), a line "--", then the file as it runs.
+hook_show() {
+	local file
+	file=$(hook_resolve "$1") || die 2 "unknown hook: $1"
+	printf 'file=%s\nname=%s\nsource=%s\nstate=%s\n--\n' "$file" "${file#??-}" "$(hook_source "$file")" "$(hook_state "$file")"
+	cat "$(hook_path "$file")"
+}
+
+# hook save <file name>: the script comes from stdin. A built-in hook saved under its own file
+# name becomes an override. The syntax is checked first; nothing is written when it is wrong.
+hook_save() {
+	local name="$1" short other tmp new size err
+	valid_hook_file "$name" || die 2 'invalid hook file name: use two digits, a dash and a name of a-z, 0-9, _ and -, for example 60-mine'
+	hook_write_begin
+	short=${name#??-}
+	for other in $(hook_all_names); do
+		if [ "${other#??-}" = "$short" ] && [ "$other" != "$name" ]; then
+			die 2 "hook $short already exists as $other"
+		fi
+	done
+	tmp=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	head -c $((HOOK_MAX + 1)) > "$tmp"
+	size=$(wc -c < "$tmp" | tr -d ' ')
+	if [ "$size" -eq 0 ]; then
+		rm -f "$tmp"
+		die 2 'the hook is empty'
+	fi
+	if [ "$size" -gt "$HOOK_MAX" ]; then
+		rm -f "$tmp"
+		die 2 'the hook is larger than 64 KiB'
+	fi
+	if ! err=$(sh -n "$tmp" 2>&1); then
+		err=$(printf '%s\n' "$err" | sed "s#$tmp#hook#g" | head -n 3 | tr '\n' ' ')
+		rm -f "$tmp"
+		die 2 "syntax error: ${err% }"
+	fi
+	[ -z "$(tail -c 1 "$tmp")" ] || printf '\n' >> "$tmp"
+	mkdir -p "$HOOKS_USER"
+	new=$(mktemp "$HOOKS_USER/.hook.XXXXXX")
+	cat "$tmp" > "$new"
+	chmod 0755 "$new"
+	mv "$new" "$HOOKS_USER/$name"
+	rm -f "$tmp"
+	# Saving is an explicit wish for this hook: a deleted built-in hook of that name is back.
+	if hook_deleted "$name"; then uci_list_del deleted_hook "$short"; fi
+}
+
+# hook delete <name>: a user hook is removed; a built-in hook (and its override) is hidden and disabled.
+hook_delete() {
+	local file src
+	file=$(hook_resolve "$1") || die 2 "unknown hook: $1"
+	hook_write_begin
+	src=$(hook_source "$file")
+	rm -f "$HOOKS_USER/$file"
+	if [ "$src" != user ]; then uci_list_add deleted_hook "${file#??-}"; fi
+	uci_list_del disabled_hook "${file#??-}"
+}
+
+# hook restore <name>: a deleted built-in hook comes back; an override is removed (the built-in text is back).
+hook_restore() {
+	local file
+	file=$(hook_resolve "$1") || die 2 "unknown hook: $1"
+	hook_write_begin
+	if hook_deleted "$file"; then
+		uci_list_del deleted_hook "${file#??-}"
+	elif [ "$(hook_source "$file")" = override ]; then
+		rm -f "$HOOKS_USER/$file"
+	else
+		die 2 "hook $1 is neither deleted nor modified"
+	fi
+}
+
+# hook enable|disable <name>: the switch is the UCI list disabled_hook.
+hook_enable() {
+	local file
+	file=$(hook_resolve "$2") || die 2 "unknown hook: $2"
+	hook_write_begin
+	if [ "$1" = enable ]; then uci_list_del disabled_hook "${file#??-}"; else uci_list_add disabled_hook "${file#??-}"; fi
+}
+
+cmd_hook() {
+	local action="${1-}" usage='usage: openwrt-upgrade hook show|save|delete|restore|enable|disable <name>'
+	[ $# = 2 ] || die 2 "$usage"
+	case $action in
+		show) hook_show "$2" ;;
+		save) hook_save "$2" ;;
+		delete) hook_delete "$2" ;;
+		restore) hook_restore "$2" ;;
+		enable | disable) hook_enable "$action" "$2" ;;
+		*) die 2 "$usage" ;;
+	esac
 }
 
 cmd_log() {
@@ -1066,8 +1563,9 @@ main() {
 		add) cmd_add "$@" ;;
 		remove) cmd_remove "$@" ;;
 		image) cmd_image "$@" ;;
-		analyze) cmd_analyze ;;
+		analyze) cmd_analyze "$@" ;;
 		hooks) cmd_hooks ;;
+		hook) cmd_hook "$@" ;;
 		check) cmd_check "$@" ;;
 		upgrade) cmd_upgrade "$@" ;;
 		firstboot) cmd_firstboot ;;
@@ -1079,7 +1577,7 @@ main() {
 		detect) sh "$LIBEXEC/detect" ;;
 		save) cmd_save ;;
 		init) cmd_init ;;
-		*) die 2 'usage: openwrt-upgrade {status|packages|add|remove|image|analyze|hooks|check|upgrade|firstboot|resume|restore|retry|log|detect|save|daemon}' ;;
+		*) die 2 'usage: openwrt-upgrade {status|packages|add|remove|image|analyze|hooks|hook|check|upgrade|firstboot|resume|restore|retry|log|detect|save|daemon}' ;;
 	esac
 }
 

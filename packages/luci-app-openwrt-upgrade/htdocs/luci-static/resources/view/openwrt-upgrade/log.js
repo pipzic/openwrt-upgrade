@@ -35,14 +35,14 @@ return view.extend({
 					location.reload();
 				});
 			})
-		}, _('Retry failed'));
+		}, _('Retry missing packages'));
 		if (!idle)
 			retry.disabled = true;
 
 		return E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, _('Upgrade Log')),
 			E('div', { 'class': 'cbi-section' }, [
-				E('div', { 'class': 'cbi-section-descr' }, status.warnings ? _('%d warnings').format(status.warnings) : _('No warnings.')),
+				E('div', { 'class': 'cbi-section-descr' }, status.warnings ? _('Warnings: %d').format(status.warnings) : _('No warnings.')),
 				box,
 				E('div', { 'class': 'cbi-page-actions' }, [
 					E('button', { 'class': 'btn cbi-button', 'click': function () { location.reload(); } }, _('Refresh')), ' ',

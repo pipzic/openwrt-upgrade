@@ -39,6 +39,18 @@ if command -v node > /dev/null 2>&1; then
 	for file in "$luci"/htdocs/luci-static/resources/openwrt-upgrade/*.js "$luci"/htdocs/luci-static/resources/view/openwrt-upgrade/*.js; do
 		node --check "$file" || status=1
 	done
+	# The hook template of the Hooks page must be a valid script that exits 0 on every event.
+	node -e '
+		const s = require("fs").readFileSync(process.argv[1], "utf8");
+		const m = s.match(/TEMPLATE-BEGIN\n([\s\S]*?)\/\/ TEMPLATE-END/);
+		process.stdout.write(new Function(m[1] + "return TEMPLATE;")());
+	' "$luci/htdocs/luci-static/resources/view/openwrt-upgrade/hooks.js" > "$work/template.sh" || status=1
+	[ -s "$work/template.sh" ] || { printf 'hook template: not found in hooks.js\n' >&2; status=1; }
+	sh -n "$work/template.sh" || status=1
+	for event in image-packages pre-upgrade firstboot pre-restore post-restore frobnicate; do
+		sh "$work/template.sh" "$event" > /dev/null || { printf 'hook template: event %s failed\n' "$event" >&2; status=1; }
+	done
+	if command -v shellcheck > /dev/null 2>&1; then shellcheck -s sh "$work/template.sh" || status=1; fi
 else
 	printf 'node not found: views not syntax checked (node is a dev tool, not needed on routers)\n'
 fi

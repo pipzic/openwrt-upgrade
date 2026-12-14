@@ -102,11 +102,41 @@ esac
 exit 0
 EOF
 
-# jsonfilter mock: the expressions used by the tool are valid jq filters once the leading @ is dropped.
+# jsonfilter mock: the expressions used by the tool are valid jq filters once the leading @ is dropped
+# and "[*]" is written "[]". It reads a string (-s) or a file (-i).
 cat > "$bin/jsonfilter" <<'EOF'
 #!/bin/sh
-[ "$1" = -s ] && [ "$3" = -e ] || exit 2
-printf '%s\n' "$2" | jq -er "${4#@}"
+[ "$3" = -e ] || exit 2
+expr=$(printf '%s' "${4#@}" | sed 's/\[\*\]/[]/g')
+case $1 in
+	-s) printf '%s\n' "$2" | jq -er "$expr" ;;
+	-i) jq -er "$expr" "$2" ;;
+	*) exit 2 ;;
+esac
+EOF
+
+# ubus and wget answer only when the test provides the data: no network in the tests.
+cat > "$bin/ubus" <<'EOF'
+#!/bin/sh
+[ "$*" = 'call system board' ] && [ -f "$MOCK_DIR/ubus.board" ] || exit 1
+cat "$MOCK_DIR/ubus.board"
+EOF
+
+cat > "$bin/wget" <<'EOF'
+#!/bin/sh
+d=$MOCK_DIR
+while [ $# -gt 0 ]; do
+	case $1 in
+		-O) out=$2; shift ;;
+		-T) shift ;;
+		-q) ;;
+		*) url=$1 ;;
+	esac
+	shift
+done
+printf '%s\n' "$url" >> "$d/wget.log"
+[ -f "$d/wget.body" ] || exit 1
+cp "$d/wget.body" "$out"
 EOF
 
 cat > "$bin/owut" <<'EOF'
@@ -396,13 +426,12 @@ ou image add 'bad name'
 want_rc 2 'image add with a bad name'
 ou analyze
 want_rc 0 analyze
-has "$out" "$(printf 'curl\tbaked\tunknown')" 'analyze shows the baked package'
-has "$out" "$(printf 'htop\trestore\tunknown')" 'analyze shows the restored package'
-has "$out" "$(printf 'curl\tbaked\tunknown\tno\tofficial')" 'analyze: a baked package outside the profile and its source'
-has "$out" "$(printf 'htop\trestore\tunknown\tyes\tthird-party')" 'analyze: a package no official feed offers'
+has "$out" "$(printf 'P\tcurl\tbaked\tunknown\tno\tofficial\t0\tunknown')" 'analyze: a baked package outside the profile and its source'
+has "$out" "$(printf 'P\thtop\trestore\tunknown\tyes\tthird-party\t0\tunknown')" 'analyze: a package no official feed offers'
+has "$out" "$(printf 'P\tdocker\trestore')" 'analyze shows the restored package'
 ou image remove curl
 want_rc 0 'image remove'
-ou analyze
+ou analyze --refresh
 hasnt "$out" curl 'removed image package is gone'
 ou hooks
 has "$out" "$(printf 'docker\tbuiltin\tenabled')" 'hooks list'
@@ -410,6 +439,324 @@ uci_db openwrt-upgrade.main.disabled_hook docker
 ou hooks
 has "$out" "$(printf 'docker\tbuiltin\tdisabled')" 'disabled hook is listed as disabled'
 pass 'image dispositions'
+
+# ---------- package graph ----------
+
+# graph_setup: an installed database with dependencies, provides and a metapackage.
+graph_setup() {
+	new_root
+	profile_ready
+	printf 'docker\ndocker-compose\nhtop\nlibelf\nluci\n' > "$(cfg packages)"
+	mkdir -p "$root/lib/apk/db"
+	cat > "$root/lib/apk/db/installed" <<'EOF'
+C:Q1aa
+P:base-files
+V:1-r1
+S:100
+I:300
+
+C:Q1bb
+P:libc
+V:1.0-r1
+S:2000
+I:5000
+p:musl-any=1.0
+
+C:Q1cc
+P:containerd
+V:1.0-r1
+S:15000
+I:40000
+D:libc
+
+C:Q1dd
+P:docker
+V:1.0-r1
+S:20000
+I:60000
+D:containerd libc >=1.0 !conflicting-pkg
+
+C:Q1ee
+P:docker-compose
+V:1.0-r1
+S:3000
+I:7000
+D:docker libc
+
+C:Q1ff
+P:luci-base
+V:1.0-r1
+S:300
+I:900
+D:libc
+
+C:Q1gg
+P:luci-app-firewall
+V:1.0-r1
+S:50
+I:100
+D:luci-base
+
+C:Q1hh
+P:luci
+V:1.0-r1
+S:5
+I:10
+D:luci-base luci-app-firewall
+
+C:Q1ii
+P:htop
+V:1.0-r1
+S:80
+I:200
+D:libc so:libncurses.so.6
+
+C:Q1jj
+P:libncurses6
+V:1.0-r1
+S:700
+I:2000
+D:libc
+p:so:libncurses.so.6=6
+
+C:Q1kk
+P:libelf1
+V:1.0-r1
+S:100
+I:300
+D:libc
+p:libelf=1.0
+
+EOF
+	for pkg in docker docker-compose libelf1 luci; do
+		printf '%s policy:\n  1.0-r1:\n    https://downloads.example.org/releases/25.12.6/packages/aarch64_generic/base/packages.adb\n' "$pkg" > "$MOCK_DIR/apk.policy.$pkg"
+	done
+	printf '{"release":{"version":"25.12.5","target":"x86/64"},"board_name":"board,x"}\n' > "$MOCK_DIR/ubus.board"
+	printf '{"default_packages":["base-files","libc","-dnsmasq"],"profiles":{"board_x":{"device_packages":["luci-base"]}}}\n' > "$MOCK_DIR/wget.body"
+}
+
+graph_setup
+ou analyze
+want_rc 0 'analyze with a package graph'
+has_line "$out" 'cache=miss' 'first analyze is a miss'
+has_line "$out" 'stock_source=defaults' 'the stock set comes from the firmware profile'
+has "$MOCK_DIR/wget.log" 'releases/25.12.5/targets/x86/64/profiles.json' 'profiles.json of the release is fetched'
+# docker is a dependency of docker-compose: only the metapackage is a row, with its closure
+has_line "$out" "$(printf 'P\tdocker-compose\trestore\t107000\tyes\tofficial\t2\t38000')" 'metapackage row: package plus dependencies, stock left out'
+no_line "$out" "$(printf 'P\tdocker\trestore\t60000\tyes\tofficial\t1\t20000')" 'a dependency is not a row of its own'
+hasnt "$out" "$(printf 'P\tdocker\t')" 'docker is hidden under docker-compose'
+has_line "$out" "$(printf 'D\tdocker-compose\t1\tdocker\t60000')" 'tree: direct dependency'
+has_line "$out" "$(printf 'D\tdocker-compose\t2\tcontainerd\t40000')" 'tree: dependency of a dependency'
+hasnt "$out" "$(printf 'D\tdocker-compose\t1\tlibc')" 'a package of the stock image is not listed'
+# a dependency found only through provides (so:)
+has_line "$out" "$(printf 'P\thtop\trestore\t2200\tyes\tthird-party\t1\t780')" 'dependency resolved through provides'
+has_line "$out" "$(printf 'D\thtop\t1\tlibncurses6\t2000')" 'provides resolved to the real package'
+# a name of the world file that is only a provides name
+has_line "$out" "$(printf 'P\tlibelf\trestore\t300\tyes\tofficial\t0\t100')" 'a provides name is resolved: not third-party'
+# luci-base is stock (device package), so luci pulls in only the firewall page
+has_line "$out" "$(printf 'P\tluci\trestore\t110\tyes\tofficial\t1\t55')" 'metapackage whose dependency is in the stock image'
+# every package counts once in the totals: 7000+60000+40000+200+2000+300+10+100
+has_line "$out" 'total_size=109610' 'total counts every package once'
+has_line "$out" 'restore_size=109610' 'restore size without baked packages'
+
+# a baked metapackage: its dependencies are baked with it
+uci_db openwrt-upgrade.main.image_package luci
+ou analyze --refresh
+has_line "$out" "$(printf 'P\tluci\tbaked\t110\tyes\tofficial\t1\t55')" 'a baked metapackage'
+has_line "$out" 'restore_size=109500' 'baked packages leave the restore size'
+
+# a package baked on purpose stays a row although another row pulls it in
+uci_db openwrt-upgrade.main.image_package docker
+ou analyze --refresh
+has_line "$out" "$(printf 'P\tdocker\tbaked\t100000\tyes\tofficial\t1\t35000')" 'a baked dependency is its own row'
+has "$out" "$(printf 'P\tdocker-compose\trestore')" 'the metapackage stays'
+
+# no network: the stock set is built from the running image
+graph_setup
+rm -f "$MOCK_DIR/wget.body"
+mkdir -p "$root/rom/lib/apk/db"
+printf 'P:base-files\nS:100\n\nP:libc\nS:2000\n\nP:luci-base\nS:300\n\n' > "$root/rom/lib/apk/db/installed"
+ou analyze
+has_line "$out" 'stock_source=image' 'without the firmware profile the running image is the stock set'
+has_line "$out" "$(printf 'P\tdocker-compose\trestore\t107000\tyes\tofficial\t2\t38000')" 'same rows with the fallback stock set'
+has_line "$out" "$(printf 'P\tluci\trestore\t110\tyes\tofficial\t1\t55')" 'the fallback stock set hides luci-base too'
+pass 'package graph'
+
+# ---------- analysis cache ----------
+
+graph_setup
+ou analyze
+has_line "$out" 'cache=miss' 'cache: first call'
+body=$(grep -v '^cache=' "$out")
+policy_calls=$(grep -c '^apk policy' "$MOCK_DIR/apk.calls")
+[ -f "$root/var/run/openwrt-upgrade/cache/defaults.25.12.5" ] || fail 'the stock defaults of the release are kept in RAM'
+ou analyze
+has_line "$out" 'cache=hit' 'cache: second call'
+eq "$(grep -v '^cache=' "$out")" "$body" 'a hit prints the same result'
+eq "$(grep -c '^apk policy' "$MOCK_DIR/apk.calls")" "$policy_calls" 'a hit asks apk nothing'
+ou analyze --refresh
+has_line "$out" 'cache=miss' 'refresh recomputes'
+ou analyze
+has_line "$out" 'cache=hit' 'a refresh fills the cache again'
+ou analyze now
+want_rc 2 'analyze: unknown argument'
+# every kind of change makes a miss
+stamp=0
+for file in lib/apk/db/installed etc/apk/world etc/openwrt-upgrade/packages etc/config/openwrt-upgrade etc/openwrt_release \
+	etc/apk/repositories.d/distfeeds.list "$builtin_hooks/50-docker"; do
+	stamp=$((stamp + 1))
+	touch -t "2030010$stamp"0100 "$root/$file"
+	ou analyze
+	has_line "$out" 'cache=miss' "cache: a change of $file"
+	ou analyze
+	has_line "$out" 'cache=hit' "cache: no change after $file"
+done
+# a new or a removed hook
+mkhook "$root/$user_hooks" 70-extra 'exit 0'
+ou analyze
+has_line "$out" 'cache=miss' 'cache: a new user hook'
+rm -f "$root/$user_hooks/70-extra"
+ou analyze
+has_line "$out" 'cache=miss' 'cache: a removed user hook'
+# commands that change the list
+ou analyze
+ou add extra-pkg
+ou analyze
+has_line "$out" 'cache=miss' 'cache: add'
+ou remove extra-pkg
+ou analyze
+has_line "$out" 'cache=miss' 'cache: remove'
+printf 'block-mount\ndocker\nhtop\nnew-package\n' > "$root/etc/apk/world"
+ou save
+ou analyze
+has_line "$out" 'cache=miss' 'cache: autosave writes the profile'
+# the time limit
+OU_NOW=1000
+export OU_NOW
+ou analyze --refresh
+OU_NOW=4599
+ou analyze
+has_line "$out" 'cache=hit' 'cache: just before the time limit'
+OU_NOW=4600
+ou analyze
+has_line "$out" 'cache=miss' 'cache: after the time limit'
+unset OU_NOW
+pass 'analysis cache'
+
+# ---------- hook management ----------
+
+new_root
+ou hooks
+has "$out" "$(printf 'extroot\tbuiltin\tenabled')" 'hooks list: built-in'
+ou hook show docker
+want_rc 0 'hook show'
+has_line "$out" 'file=50-docker' 'hook show: file name'
+has_line "$out" 'source=builtin' 'hook show: source'
+has_line "$out" '--' 'hook show: separator'
+has "$out" 'Built-in hook: Docker' 'hook show: content'
+ou hook show 50-docker
+want_rc 0 'hook show by file name'
+ou hook show nosuch
+want_rc 2 'hook show unknown'
+ou hook show '../x'
+want_rc 2 'hook show with a bad name'
+# create a hook from scratch
+printf '#!/bin/sh\ncase ${1-} in\n\tpost-restore) echo mine ;;\nesac\nexit 0' > "$test_dir/newhook"
+ou hook save 60-mine < "$test_dir/newhook"
+want_rc 0 'hook save'
+[ -x "$root/$user_hooks/60-mine" ] || fail 'saved hook is executable'
+eq "$(tail -c 1 "$root/$user_hooks/60-mine" | wc -l | tr -d ' ')" 1 'saved hook ends with a newline'
+ou hooks
+has "$out" "$(printf 'mine\tuser\tenabled')" 'saved hook is listed as user'
+ou hook show mine
+has_line "$out" 'source=user' 'hook show: user hook'
+has "$out" 'post-restore) echo mine' 'hook show: saved text'
+for leftover in "$root/$user_hooks"/.hook.*; do
+	[ ! -e "$leftover" ] || fail 'no temporary file is left'
+done
+# validation
+for bad in mine 6-x 60-Mine 60- 60-a/b '60-a b' 60--x '60-.x' 600-x; do
+	ou hook save "$bad" < "$test_dir/newhook"
+	want_rc 2 "hook save with the bad name [$bad]"
+done
+ou hook save 61-mine < "$test_dir/newhook"
+want_rc 2 'a second number for an existing name'
+printf 'case x in\n' > "$test_dir/badhook"
+ou hook save 61-bad < "$test_dir/badhook"
+want_rc 2 'hook save: syntax error'
+has "$err" 'syntax error' 'hook save: the syntax error is reported'
+[ ! -e "$root/$user_hooks/61-bad" ] || fail 'a hook with a syntax error is not written'
+: > "$test_dir/emptyhook"
+ou hook save 61-empty < "$test_dir/emptyhook"
+want_rc 2 'hook save: empty'
+{ printf '#'; head -c 70000 /dev/zero | tr '\0' 'a'; printf '\n'; } > "$test_dir/bighook"
+ou hook save 61-big < "$test_dir/bighook"
+want_rc 2 'hook save: too big'
+has "$err" '64 KiB' 'hook save: the limit is named'
+[ ! -e "$root/$user_hooks/61-big" ] || fail 'an oversized hook is not written'
+# edit a built-in hook: a user copy overrides it, restore removes the copy
+printf '#!/bin/sh\necho changed\nexit 0\n' > "$test_dir/override"
+ou hook save 50-docker < "$test_dir/override"
+want_rc 0 'hook save over a built-in hook'
+ou hooks
+has "$out" "$(printf 'docker\toverride\tenabled')" 'an override is listed'
+ou hook show docker
+has_line "$out" 'source=override' 'hook show: override'
+has "$out" 'echo changed' 'hook show: the override text'
+ou hook restore docker
+want_rc 0 'reset to the built-in text'
+[ ! -e "$root/$user_hooks/50-docker" ] || fail 'the override is removed'
+ou hook restore docker
+want_rc 2 'restore of a hook that is neither deleted nor modified'
+# disable and enable
+ou hook disable docker
+want_rc 0 'hook disable'
+has "$MOCK_DIR/uci.db" 'openwrt-upgrade.main.disabled_hook=docker' 'disabled_hook holds the name'
+ou hooks
+has "$out" "$(printf 'docker\tbuiltin\tdisabled')" 'hook is disabled'
+ou hook enable docker
+ou hooks
+has "$out" "$(printf 'docker\tbuiltin\tenabled')" 'hook is enabled again'
+# delete a user hook: the file goes
+ou hook delete mine
+want_rc 0 'delete a user hook'
+[ ! -e "$root/$user_hooks/60-mine" ] || fail 'the user hook file is removed'
+hasnt "$MOCK_DIR/uci.calls" 'deleted_hook=mine' 'a user hook is not recorded as deleted'
+# delete a built-in hook: hidden, never runs, can be restored
+ou hook save 50-docker < "$test_dir/override"
+ou hook delete docker
+want_rc 0 'delete a built-in hook'
+[ -f "$root/$builtin_hooks/50-docker" ] || fail 'the built-in file stays (it belongs to the package)'
+[ ! -e "$root/$user_hooks/50-docker" ] || fail 'the override goes with the delete'
+has "$MOCK_DIR/uci.db" 'openwrt-upgrade.main.deleted_hook=docker' 'deleted_hook holds the name'
+ou hooks
+has "$out" "$(printf 'docker\tbuiltin\tdeleted')" 'a deleted hook stays in the list'
+core_run hook_names > "$out"
+hasnt "$out" 50-docker 'a deleted hook does not run'
+ou hook show docker
+want_rc 0 'a deleted hook can still be shown'
+has_line "$out" 'state=deleted' 'hook show: deleted'
+ou hook restore docker
+want_rc 0 'restore a deleted hook'
+core_run hook_names > "$out"
+has "$out" 50-docker 'a restored hook runs again'
+# saving under the name of a deleted hook brings it back
+ou hook delete docker
+ou hook save 50-docker < "$test_dir/override"
+ou hooks
+has "$out" "$(printf 'docker\toverride\tenabled')" 'saving a deleted hook undeletes it'
+# a hook cannot change during an upgrade
+printf 'prepared\n' > "$(cfg phase)"
+ou hook save 62-late < "$test_dir/newhook"
+want_rc 4 'hook save during an upgrade'
+ou hook delete extroot
+want_rc 4 'hook delete during an upgrade'
+printf 'idle\n' > "$(cfg phase)"
+ou hook frobnicate x
+want_rc 2 'hook: unknown action'
+ou hook show
+want_rc 2 'hook: missing name'
+pass 'hook management'
 
 # ---------- hook runner ----------
 
@@ -428,7 +775,8 @@ has "$(cfg upgrade.log)" '[a] ran-a pre-upgrade' 'log prefix and event argument'
 has "$(cfg warnings)" '[c] disk is low' 'warning lines are captured'
 [ -d "$root/etc/openwrt-upgrade/state/a" ] || fail 'state directory is created'
 ou hooks
-has "$out" "$(printf 'b\tuser\tenabled')" 'user hook wins'
+has "$out" "$(printf 'b\toverride\tenabled')" 'a user copy of a built-in hook is an override'
+has "$out" "$(printf 'c\tuser\tenabled')" 'a user hook'
 
 rm -f "$root/$user_hooks"/* "$root/$builtin_hooks"/*
 mkhook "$root/$builtin_hooks" 10-code '[ "$1" != "frobnicate" ] || exit 0; exit "$(cat "$OU_ROOT/hook-rc")"'
@@ -919,14 +1267,14 @@ rm -f "$root/rom/lib/apk/db/installed"
 eq "$(core_run size_estimate '' 2> /dev/null)" unknown 'no package list of the current image: unknown'
 est_setup
 uci_db openwrt-upgrade.main.image_package bigpkg
-ou analyze
+ou analyze --refresh
 want_rc 0 'analyze with sizes'
 has_line "$out" "capacity=$ubi_capacity" 'analyze capacity'
 has_line "$out" "current_image=$est_cur" 'analyze current image'
 has_line "$out" "estimate=$((est_cur - 5000))" 'analyze estimate'
 has_line "$out" 'fits=yes' 'analyze fits'
 uci_db openwrt-upgrade.main.min_overlay_kb 58000
-ou analyze
+ou analyze --refresh
 want_rc 0 'analyze warns, never refuses'
 has_line "$out" 'fits=no' 'analyze: estimate above capacity'
 has "$err" 'move baked packages to restore' 'analyze: warning names the remedy'

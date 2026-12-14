@@ -53,14 +53,25 @@ case $cmd in
 		printf 'phase=idle\nrelease=25.12.5\npackages=3\nautosave=1\ntarget_version=\nfrom_release=\nbackup_id=\nresult=ok\nwarnings=2\n'
 		;;
 	packages) printf 'curl\nhtop\n' ;;
-	hooks) printf 'docker\tbuiltin\tenabled\nextroot\tbuiltin\tdisabled\nmine\tuser\tenabled\n' ;;
+	hooks) printf 'docker\tbuiltin\tenabled\nextroot\tbuiltin\tdisabled\nmine\tuser\tenabled\nfeeds\tbuiltin\tdeleted\ntweak\toverride\tenabled\n' ;;
+	hook)
+		case $2 in
+			show)
+				printf 'file=60-%s\nname=%s\nsource=user\nstate=enabled\n--\n' "$3" "$3"
+				printf '%s\n' '#!/bin/sh' 'echo "say \"hi\""' 'exit 0'
+				;;
+			save) cat > "$d/saved.$3" ;;
+		esac
+		;;
 	log)
 		printf '2026-12-14 10:00:00 [docker] saved "state"\n2026-12-14 10:00:01 [docker] done\n'
 		printf '2026-12-14 10:00:02 [mine] ran\\ok\n2026-12-14 10:00:03 warning: low disk\n'
 		;;
 	analyze)
-		printf 'curl\tbaked\tunknown\tyes\tofficial\nhtop\trestore\tunknown\tyes\tthird-party\n'
-		printf 'capacity=1000\ncurrent_image=800\nestimate=900\nfits=yes\n'
+		printf 'P\tcurl\tbaked\t900\tyes\tofficial\t2\t400\nD\tcurl\t1\tlibcurl4\t500\nD\tcurl\t2\tzlib\t100\n'
+		printf 'P\thtop\trestore\tunknown\tyes\tthird-party\t0\tunknown\n'
+		printf 'total_size=1000\nrestore_size=0\nstock_source=defaults\n'
+		printf 'capacity=1000\ncurrent_image=800\nestimate=900\nfits=yes\ncache=miss\n'
 		;;
 	check)
 		printf 'some owut output\ncapacity=1000\ncurrent_image=800\nestimate=900\n'
@@ -101,7 +112,7 @@ reset() { rm -rf "$mock/hold" "$mock/release" "$mock"/rc.* "$mock"/err.* "$mock/
 
 # list
 "${TEST_SH:-sh}" "$plugin" list > "$out"
-for m in status packages hooks log job_status analyze check package_add package_remove image_set upgrade retry resume; do
+for m in status packages hooks hook_get log job_status analyze check package_add package_remove image_set hook_save hook_delete hook_restore hook_enable upgrade retry resume; do
 	is "has(\"$m\")" true "list has $m"
 done
 pass 'list'
@@ -117,11 +128,27 @@ is .warnings 2 'status warnings'
 call packages
 is '.packages | join(",")' curl,htop 'packages'
 call hooks
-is '.hooks | length' 3 'hooks count'
-is '.hooks[0] | "\(.name) \(.source) \(.enabled)"' 'docker builtin true' 'hooks first'
+is '.hooks | length' 5 'hooks count'
+is '.hooks[0] | "\(.name) \(.source) \(.enabled) \(.deleted)"' 'docker builtin true false' 'hooks first'
 is '.hooks[1].enabled' false 'hooks disabled'
+is '.hooks[3] | "\(.name) \(.enabled) \(.deleted)"' 'feeds false true' 'a deleted hook'
+is '.hooks[4].source' override 'an override'
 is '.hooks[0].last' 'done' 'hooks last result'
 is '.hooks[2].last' 'ran\ok' 'hooks last result keeps a backslash'
+call hook_get '{"name":"mine"}'
+is .name mine 'hook_get name'
+is .file 60-mine 'hook_get file'
+is .source user 'hook_get source'
+is .state enabled 'hook_get state'
+is '.content | endswith("\n")' true 'hook_get content ends with a newline'
+is '.content | split("\n") | .[1]' 'echo "say \"hi\""' 'hook_get keeps quotes and backslashes'
+is '.content | split("\n") | length' 4 'hook_get lines'
+grep -q '^hook show mine$' "$mock/calls" || fail 'hook_get asks for the hook'
+for bad in '' 'a b' 'a;b' '../x' '..' '.' '-x'; do
+	jq -n --arg n "$bad" '{name: $n}' > "$test_dir/args"
+	call hook_get "$(cat "$test_dir/args")"
+	is .error.code invalid "hook_get rejects [$bad]"
+done
 call log '{"lines":4}'
 is '.lines | length' 4 'log lines'
 is '.lines[0]' '2026-12-14 10:00:00 [docker] saved "state"' 'log escapes quotes'
@@ -168,6 +195,54 @@ is .error.code invalid 'check rejects a bad version'
 call resume
 is .ok true 'resume'
 pass 'validation and write methods'
+
+# hook write methods
+reset
+printf '#!/bin/sh\ncase ${1-} in\n\tpre-upgrade) echo "a \\"b\\"" ;;\nesac\nexit 0\n' > "$test_dir/hook.sh"
+jq -n --arg c "$(cat "$test_dir/hook.sh")" '{name: "60-mine", content: $c}' > "$test_dir/args"
+call hook_save "$(cat "$test_dir/args")"
+is .ok true 'hook_save'
+grep -q '^hook save 60-mine$' "$mock/calls" || fail 'hook_save calls the command'
+eq_text=$(cat "$mock/saved.60-mine")
+[ "$eq_text" = "$(cat "$test_dir/hook.sh")" ] || fail 'hook_save passes the text on stdin unchanged'
+for bad in '' 'mine' '6-x' '60-a b' '60-A' '60-a;b' '../60-x'; do
+	jq -n --arg n "$bad" '{name: $n, content: "exit 0"}' > "$test_dir/args"
+	call hook_save "$(cat "$test_dir/args")"
+	is .error.code invalid "hook_save rejects the name [$bad]"
+done
+call hook_save '{"name":"60-mine","content":""}'
+is .error.code invalid 'hook_save rejects an empty text'
+call hook_save '{"name":"60-mine"}'
+is .error.code invalid 'hook_save needs a text'
+printf '2\n' > "$mock/rc.hook"
+printf 'syntax error: hook: 3: Syntax error\n' > "$mock/err.hook"
+call hook_save '{"name":"60-mine","content":"case x in"}'
+is .error.code invalid 'hook_save: a syntax error is an invalid input'
+is .error.message 'syntax error: hook: 3: Syntax error' 'hook_save: the message of the command is passed on'
+reset
+call hook_delete '{"name":"docker"}'
+is .ok true 'hook_delete'
+call hook_restore '{"name":"docker"}'
+is .ok true 'hook_restore'
+call hook_enable '{"name":"docker","enabled":false}'
+is .ok true 'hook_enable false'
+call hook_enable '{"name":"docker","enabled":true}'
+is .ok true 'hook_enable true'
+grep -q '^hook delete docker$' "$mock/calls" || fail 'hook_delete call'
+grep -q '^hook restore docker$' "$mock/calls" || fail 'hook_restore call'
+grep -q '^hook disable docker$' "$mock/calls" || fail 'hook disable call'
+grep -q '^hook enable docker$' "$mock/calls" || fail 'hook enable call'
+call hook_enable '{"name":"docker"}'
+is .error.code invalid 'hook_enable needs enabled'
+call hook_delete '{"name":"a b"}'
+is .error.code invalid 'hook_delete validates the name'
+call hook_restore '{"name":""}'
+is .error.code invalid 'hook_restore validates the name'
+printf '4\n' > "$mock/rc.hook"
+printf 'cannot change hooks during an upgrade\n' > "$mock/err.hook"
+call hook_delete '{"name":"docker"}'
+is .error.code phase 'hook_delete during an upgrade'
+pass 'hook methods'
 
 # exit codes become error codes
 reset
@@ -217,6 +292,13 @@ is .exit 0 'job exit code'
 is '.result.packages | length' 2 'analyze rows'
 is '.result.packages[0] | "\(.name) \(.mode) \(.profile) \(.source)"' 'curl baked true official' 'analyze row one'
 is '.result.packages[1].source' third-party 'analyze row two'
+is '.result.packages[0] | "\(.size) \(.ndeps) \(.file_size)"' '900 2 400' 'analyze row sizes and the number of dependencies'
+is '.result.packages[0].deps | length' 2 'analyze tree rows belong to their package'
+is '.result.packages[0].deps[1] | "\(.name) \(.depth) \(.size)"' 'zlib 2 100' 'analyze tree row'
+is '.result.packages[1].deps | length' 0 'a package without dependencies has an empty tree'
+is .result.total_size 1000 'analyze total size'
+is .result.stock_source defaults 'analyze stock source'
+is .result.cache miss 'analyze cache state'
 is .result.fits yes 'analyze fits'
 is .result.estimate 900 'analyze estimate'
 is 'has("error")' false 'a good job has no error'
@@ -236,6 +318,19 @@ done
 is .result.target_version 25.12.6 'check target version'
 is .result.image_size 950 'check image size'
 grep -q '^check 25.12.6$' "$mock/calls" || fail 'check passes the version'
+call analyze '{"refresh":true}'
+job5=$(jq -r .job "$out")
+tries=0
+while :; do
+	call job_status "{\"job\":\"$job5\"}"
+	[ "$(jq -r .state "$out")" = "done" ] && break
+	tries=$((tries + 1))
+	[ "$tries" -lt 30 ] || fail 'the refresh job did not finish'
+	sleep 1
+done
+grep -q '^analyze --refresh$' "$mock/calls" || fail 'analyze passes refresh'
+call analyze '{"refresh":"x"}'
+is .error.code invalid 'analyze rejects a bad refresh'
 call job_status "{\"job\":\"$job1\"}"
 is .error.code invalid 'an old job is forgotten'
 pass 'jobs'

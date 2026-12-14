@@ -31,9 +31,20 @@
 			"acl": [ "luci-app-openwrt-upgrade" ]
 		}
 	},
+	"admin/system/openwrt-upgrade/hooks": {
+		"title": "Hooks",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "openwrt-upgrade/hooks"
+		},
+		"depends": {
+			"acl": [ "luci-app-openwrt-upgrade" ]
+		}
+	},
 	"admin/system/openwrt-upgrade/settings": {
 		"title": "Settings",
-		"order": 30,
+		"order": 40,
 		"action": {
 			"type": "view",
 			"path": "openwrt-upgrade/settings"
@@ -44,7 +55,7 @@
 	},
 	"admin/system/openwrt-upgrade/log": {
 		"title": "Log",
-		"order": 40,
+		"order": 50,
 		"action": {
 			"type": "view",
 			"path": "openwrt-upgrade/log"

@@ -43,7 +43,8 @@ case_install() {
 		/usr/libexec/openwrt-upgrade/detect /usr/libexec/openwrt-upgrade/firstboot \
 		/usr/libexec/openwrt-upgrade/extroot-stage /usr/share/openwrt-upgrade/hooks.d/10-extroot \
 		/usr/share/openwrt-upgrade/hooks.d/20-feeds /usr/share/openwrt-upgrade/hooks.d/50-docker \
-		/usr/libexec/rpcd/openwrt-upgrade /www/luci-static/resources/view/openwrt-upgrade/status.js; do
+		/usr/libexec/rpcd/openwrt-upgrade /www/luci-static/resources/view/openwrt-upgrade/status.js \
+		/www/luci-static/resources/view/openwrt-upgrade/hooks.js; do
 		[ -f "$f" ] || fail "missing file: $f"
 	done
 	[ -x /usr/sbin/openwrt-upgrade ] || fail "the command is not executable"

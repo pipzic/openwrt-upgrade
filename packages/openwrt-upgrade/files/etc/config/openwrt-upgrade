@@ -1,7 +1,8 @@
 config settings 'main'
 	option autosave '1'
 	# list image_package 'pkg'	packages baked into the image; official feeds only
-	# list disabled_hook 'docker'	hook name without the NN- prefix
+	# list disabled_hook 'docker'	hook name without the NN- prefix; the hook is skipped
+	# list deleted_hook 'docker'	built-in hook that was deleted (hidden and disabled)
 	option hook_timeout '600'
 	option retry_limit '10'
 	option size_check '1'

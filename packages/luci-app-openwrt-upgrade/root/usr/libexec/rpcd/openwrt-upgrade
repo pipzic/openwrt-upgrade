@@ -64,6 +64,18 @@ valid_name() {
 	[ "${#1}" -le 64 ]
 }
 
+# valid_hook_ref <name>: the name of an existing hook as the CLI resolves it (letters, digits, . _ -; not . or .. or a leading -).
+valid_hook_ref() {
+	case $1 in '' | . | .. | -* | *[!A-Za-z0-9._-]*) return 1 ;; esac
+	[ "${#1}" -le 64 ]
+}
+
+# valid_hook <name>: a hook name with or without the NN- prefix; the command checks it again.
+valid_hook() {
+	case $1 in '' | [!abcdefghijklmnopqrstuvwxyz0123456789]* | *[!abcdefghijklmnopqrstuvwxyz0123456789_-]*) return 1 ;; esac
+	[ "${#1}" -le 64 ]
+}
+
 valid_version() {
 	case $1 in '' | *[!0-9.]*) return 1 ;; esac
 	[ "${#1}" -le 16 ]
@@ -72,12 +84,14 @@ valid_version() {
 # arg <name> <json>: a field of the JSON arguments, empty when absent.
 arg() { printf '%s' "$2" | jsonfilter -e "@.$1" 2> /dev/null || :; }
 
-# run_cli <arguments>: runs the command; sets CLI_OUT. A failure is answered here (return 1).
+# run_cli <arguments>: runs the command with CLI_IN as its input (default none); sets CLI_OUT. A
+# failure is answered here (return 1).
+CLI_IN=
 run_cli() {
 	local errf rc msg
 	errf=$(mktemp) || { emit_error failed 'cannot create a temporary file'; return 1; }
 	rc=0
-	CLI_OUT=$("$CLI" "$@" 2> "$errf") || rc=$?
+	CLI_OUT=$("$CLI" "$@" < "${CLI_IN:-/dev/null}" 2> "$errf") || rc=$?
 	if [ "$rc" != 0 ]; then
 		msg=$(sed -e 's/^openwrt-upgrade: //' "$errf" | tail -n 1)
 		rm -f "$errf"
@@ -151,12 +165,25 @@ method_job_status() {
 	{ [ -z "$rc" ] || [ "$rc" = 0 ]; } || code=$(code_of "$rc")
 	[ -f "$dir/log" ] || : > "$dir/log"
 	awk -v state="$state" -v rc="$rc" -v code="$code" "$AWK_ESC"'
+		# A package row (P) opens an object; the tree rows (D) after it become its deps.
+		function endpkg() {
+			if (!inpk) return
+			if (np++) pk = pk ","
+			pk = pk cur "\"deps\":[" dp "]}"
+			inpk = 0
+		}
 		BEGIN { FS = "\t"; printf "{\"state\":\"%s\"", (state == "finished" ? "done" : state) }
 		{
 			ring[NR % 40] = $0
-			if (NF >= 3 && ($2 == "baked" || $2 == "restore")) {
-				if (np++) pk = pk ","
-				pk = pk "{\"name\":\"" esc($1) "\",\"mode\":\"" esc($2) "\",\"size\":\"" esc($3) "\",\"profile\":" ($4 == "yes" ? "true" : "false") ",\"source\":\"" esc($5) "\"}"
+			if ($1 == "P" && NF >= 7) {
+				endpkg()
+				cur = "{\"name\":\"" esc($2) "\",\"mode\":\"" esc($3) "\",\"size\":\"" esc($4) "\",\"profile\":" ($5 == "yes" ? "true" : "false") ",\"source\":\"" esc($6) "\",\"ndeps\":" ($7 + 0) ",\"file_size\":\"" esc($8) "\","
+				dp = ""
+				nd = 0
+				inpk = 1
+			} else if ($1 == "D" && NF >= 5 && inpk) {
+				if (nd++) dp = dp ","
+				dp = dp "{\"name\":\"" esc($4) "\",\"size\":\"" esc($5) "\",\"depth\":" ($3 + 0) "}"
 			} else if (match($0, /^[a-z_]+=/)) {
 				k = substr($0, 1, RLENGTH - 1)
 				if (nf++) fl = fl ","
@@ -166,6 +193,7 @@ method_job_status() {
 			else if ($0 != "") alt = $0
 		}
 		END {
+			endpkg()
 			if (rc != "") printf ",\"exit\":%s", rc
 			text = ""
 			for (i = NR - 39; i <= NR; i++) if (i >= 1) text = text (text == "" ? "" : "\\n") esc(ring[i % 40])
@@ -205,7 +233,7 @@ method_packages() {
 		END { printf "]}\n" }'
 }
 
-# hooks: name, source and enabled from the command; the last log line of each hook as its last result.
+# hooks: name, source (builtin, user, override), enabled and deleted from the command; the last log line of each hook as its last result.
 method_hooks() {
 	local tmp hooks
 	run_cli hooks || return 0
@@ -222,7 +250,7 @@ method_hooks() {
 		}
 		NF >= 3 {
 			if (n++) printf ","
-			printf "{\"name\":\"%s\",\"source\":\"%s\",\"enabled\":%s,\"last\":\"%s\"}", esc($1), esc($2), ($3 == "enabled" ? "true" : "false"), esc(last[$1])
+			printf "{\"name\":\"%s\",\"source\":\"%s\",\"enabled\":%s,\"deleted\":%s,\"last\":\"%s\"}", esc($1), esc($2), ($3 == "enabled" ? "true" : "false"), ($3 == "deleted" ? "true" : "false"), esc(last[$1])
 		}
 		END { printf "]}\n" }' "$tmp" -
 	rm -f "$tmp"
@@ -244,7 +272,16 @@ method_log() {
 
 # ---------- jobs ----------
 
-method_analyze() { job_start analyze || :; }
+method_analyze() {
+	local args refresh
+	args=$(cat)
+	refresh=$(arg refresh "$args")
+	case $refresh in
+		'' | false | 0) job_start analyze || : ;;
+		true | 1) job_start analyze --refresh || : ;;
+		*) emit_error invalid 'refresh must be true or false' ;;
+	esac
+}
 
 method_check() {
 	local args version
@@ -296,6 +333,67 @@ method_image_set() {
 	esac
 }
 
+# hook_get: the text of a hook as it runs, with its source (builtin, user, override) and state.
+method_hook_get() {
+	local args name
+	args=$(cat)
+	name=$(arg name "$args")
+	valid_hook_ref "$name" || { emit_error invalid 'invalid hook name'; return 0; }
+	run_cli hook show "$name" || return 0
+	printf '%s\n' "$CLI_OUT" | awk "$AWK_ESC"'
+		BEGIN { body = 0 }
+		body == 0 && $0 == "--" { body = 1; next }
+		body == 0 { if (match($0, /^[a-z_]+=/)) h[substr($0, 1, RLENGTH - 1)] = substr($0, RLENGTH + 1); next }
+		{ text = text esc($0) "\\n" }
+		END {
+			printf "{\"name\":\"%s\",\"file\":\"%s\",\"source\":\"%s\",\"state\":\"%s\",\"content\":\"%s\"}\n", esc(h["name"]), esc(h["file"]), esc(h["source"]), esc(h["state"]), text
+		}'
+}
+
+# hook_save: the script goes to the command through a file in RAM; the command checks the syntax.
+method_hook_save() {
+	local args name content tmp
+	args=$(cat)
+	name=$(arg name "$args")
+	content=$(arg content "$args")
+	case $name in [0-9][0-9]-*) ;; *) emit_error invalid 'invalid hook file name'; return 0 ;; esac
+	valid_hook "$name" || { emit_error invalid 'invalid hook file name'; return 0; }
+	[ -n "$content" ] || { emit_error invalid 'the hook is empty'; return 0; }
+	tmp=$(mktemp) || { emit_error failed 'cannot create a temporary file'; return 0; }
+	printf '%s\n' "$content" > "$tmp"
+	CLI_IN=$tmp
+	run_cli hook save "$name" || { CLI_IN=; rm -f "$tmp"; return 0; }
+	CLI_IN=
+	rm -f "$tmp"
+	printf '{"ok":true}\n'
+}
+
+# hook_command <json> <delete|restore>
+hook_command() {
+	local name
+	name=$(arg name "$1")
+	valid_hook_ref "$name" || { emit_error invalid 'invalid hook name'; return 0; }
+	run_cli hook "$2" "$name" || return 0
+	printf '{"ok":true}\n'
+}
+
+method_hook_delete() { hook_command "$(cat)" delete; }
+method_hook_restore() { hook_command "$(cat)" restore; }
+
+method_hook_enable() {
+	local args name enabled
+	args=$(cat)
+	name=$(arg name "$args")
+	enabled=$(arg enabled "$args")
+	valid_hook_ref "$name" || { emit_error invalid 'invalid hook name'; return 0; }
+	case $enabled in
+		true | 1) run_cli hook enable "$name" || return 0 ;;
+		false | 0) run_cli hook disable "$name" || return 0 ;;
+		*) emit_error invalid 'enabled must be true or false'; return 0 ;;
+	esac
+	printf '{"ok":true}\n'
+}
+
 method_resume() {
 	run_cli resume || return 0
 	printf '{"ok":true}\n'
@@ -310,13 +408,18 @@ case "${1:-}" in
 	"status":         { },
 	"packages":       { },
 	"hooks":          { },
+	"hook_get":       { "name": "" },
 	"log":            { "lines": 200 },
 	"job_status":     { "job": "" },
-	"analyze":        { },
+	"analyze":        { "refresh": false },
 	"check":          { "version": "" },
 	"package_add":    { "name": "" },
 	"package_remove": { "name": "" },
 	"image_set":      { "name": "", "image": false },
+	"hook_save":      { "name": "", "content": "" },
+	"hook_delete":    { "name": "" },
+	"hook_restore":   { "name": "" },
+	"hook_enable":    { "name": "", "enabled": true },
 	"upgrade":        { "version": "" },
 	"retry":          { },
 	"resume":         { }
@@ -328,6 +431,7 @@ EOF
 			status) method_status ;;
 			packages) method_packages ;;
 			hooks) method_hooks ;;
+			hook_get) method_hook_get ;;
 			log) method_log ;;
 			job_status) method_job_status ;;
 			analyze) method_analyze ;;
@@ -335,6 +439,10 @@ EOF
 			package_add) method_package_add ;;
 			package_remove) method_package_remove ;;
 			image_set) method_image_set ;;
+			hook_save) method_hook_save ;;
+			hook_delete) method_hook_delete ;;
+			hook_restore) method_hook_restore ;;
+			hook_enable) method_hook_enable ;;
 			upgrade) method_upgrade ;;
 			retry) method_retry ;;
 			resume) method_resume ;;
