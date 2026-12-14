@@ -1,0 +1,6 @@
+#!/bin/sh
+# Passed to owut as --init-script: runs once on the first boot after the flash.
+# The real work is done by the installed tool; the daemon retries what is not finished.
+
+/usr/sbin/openwrt-upgrade firstboot || logger -t openwrt-upgrade 'first boot step failed; the daemon will retry'
+exit 0

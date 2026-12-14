@@ -1,0 +1,81 @@
+#!/bin/sh
+# Built-in hook: Docker. Saves the running containers and their networks (with static IPs)
+# before the flash, starts dockerd after the packages are back and reattaches the networks.
+# Events: image-packages, pre-upgrade, post-restore. Other events: exit 0.
+# The post-restore part can run several times: it only acts on what is not done yet.
+
+set -eu
+
+ROOT=${OU_ROOT:-}
+state=${OU_STATE_DIR:?}
+event=${1-}
+
+case $event in
+	image-packages)
+		apk info -e dockerd > /dev/null 2>&1 || exit 0
+		# A macvlan network needs its kernel module in early boot.
+		if docker network ls --filter driver=macvlan --format '{{.Name}}' 2> /dev/null | grep -q .; then
+			echo kmod-macvlan
+		fi
+		;;
+	pre-upgrade)
+		if ! apk info -e dockerd > /dev/null 2>&1; then
+			rm -f "$state/containers" "$state/networks"
+			exit 0
+		fi
+		docker ps --format '{{.Names}}' > "$state/containers.new" || { echo 'cannot inspect running containers' >&2; exit 1; }
+		: > "$state/networks.new"
+		while IFS= read -r container || [ -n "$container" ]; do
+			[ -n "$container" ] || continue
+			networks=$(docker inspect --format '{{range $name, $net := .NetworkSettings.Networks}}{{if $net.IPAddress}}{{$name}} {{if $net.IPAMConfig}}{{if $net.IPAMConfig.IPv4Address}}{{$net.IPAMConfig.IPv4Address}}{{else}}-{{end}}{{else}}-{{end}}{{"\n"}}{{end}}{{end}}' "$container") || { echo "cannot inspect $container networking" >&2; exit 1; }
+			printf '%s\n' "$networks" | while read -r network ip; do
+				[ -n "$network" ] || continue
+				printf '%s %s %s\n' "$container" "$network" "$ip" >> "$state/networks.new"
+			done
+		done < "$state/containers.new"
+		mv "$state/networks.new" "$state/networks"
+		mv "$state/containers.new" "$state/containers"
+		;;
+	post-restore)
+		[ -f "$state/containers" ] || exit 0
+		[ -x "$ROOT/etc/init.d/dockerd" ] || { echo 'dockerd is not installed' >&2; exit 1; }
+		"$ROOT/etc/init.d/dockerd" start || { echo 'Docker did not start' >&2; exit 75; }
+		docker info > /dev/null 2>&1 || { echo 'Docker is not available yet' >&2; exit 75; }
+		# Total waiting budget of one run; the hook timeout is 600 seconds by default. Containers that
+		# are already running pass at once on the retry.
+		budget=300
+		while IFS= read -r container || [ -n "$container" ]; do
+			[ -n "$container" ] || continue
+			attempt=0
+			while [ "$attempt" -lt 60 ]; do
+				current=$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container" 2> /dev/null || :)
+				case $current in 'running healthy' | 'running none') break ;; esac
+				case $current in
+					'exited '* | 'created '*) if [ $((attempt % 10)) -eq 0 ]; then docker start "$container" > /dev/null 2>&1 || :; fi ;;
+				esac
+				attempt=$((attempt + 1))
+				budget=$((budget - 1))
+				[ "$budget" -gt 0 ] || { echo 'waiting for containers took too long' >&2; exit 75; }
+				sleep 1
+			done
+			[ "$attempt" -lt 60 ] || { echo "container $container did not become ready" >&2; exit 75; }
+			[ -f "$state/networks" ] || continue
+			while read -r saved_container network ip; do
+				[ "$saved_container" = "$container" ] || continue
+				attached=$(docker inspect --format '{{range $name, $net := .NetworkSettings.Networks}}{{$name}} {{$net.IPAddress}}{{"\n"}}{{end}}' "$container") || { echo "cannot inspect $container networking" >&2; exit 75; }
+				current_ip=$(printf '%s\n' "$attached" | awk -v name="$network" '$1 == name { print $2; exit }')
+				if [ -z "$current_ip" ]; then
+					if [ "$ip" = - ]; then
+						docker network connect "$network" "$container" || { echo "cannot connect $container to $network" >&2; exit 75; }
+					else
+						docker network connect --ip "$ip" "$network" "$container" || { echo "cannot connect $container to $network" >&2; exit 75; }
+					fi
+				elif [ "$ip" != - ] && [ "$current_ip" != "$ip" ]; then
+					echo "warning: unexpected address for $container on $network" >&2
+					exit 1
+				fi
+			done < "$state/networks"
+		done < "$state/containers"
+		;;
+esac
+exit 0

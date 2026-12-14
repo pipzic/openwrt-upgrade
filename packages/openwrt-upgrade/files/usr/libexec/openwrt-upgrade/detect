@@ -1,0 +1,36 @@
+#!/bin/sh
+
+set -eu
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+board=$(ubus call system board)
+version=$(printf '%s' "$board" | jsonfilter -e '@.release.version')
+target=$(printf '%s' "$board" | jsonfilter -e '@.release.target')
+profile=$(printf '%s' "$board" | jsonfilter -e '@.board_name' | tr ',' '_')
+[ -n "$version" ] && [ -n "$target" ] && [ -n "$profile" ] || { echo 'Router profile is incomplete.' >&2; exit 1; }
+case "$version:$target:$profile" in *[!A-Za-z0-9._:/-]*) echo 'Invalid router profile.' >&2; exit 1 ;; esac
+url="https://downloads.openwrt.org/releases/$version/targets/$target/profiles.json"
+wget -q -O "$tmp/profiles.json" "$url" || { echo 'Cannot download firmware profile.' >&2; exit 1; }
+jsonfilter -i "$tmp/profiles.json" -e '@.default_packages[*]' > "$tmp/defaults"
+jsonfilter -i "$tmp/profiles.json" -e "@.profiles[\"$profile\"].device_packages[*]" >> "$tmp/defaults"
+[ -s "$tmp/defaults" ] || { echo 'Firmware package list is empty.' >&2; exit 1; }
+grep -v '^-' "$tmp/defaults" > "$tmp/request"
+set --
+while IFS= read -r package; do
+	case "$package" in ''|*[!A-Za-z0-9+_.-]*) echo 'Invalid package name.' >&2; exit 1 ;; esac
+	set -- "$@" "$package"
+done < "$tmp/request"
+result=$(apk query --from installed --recursive --format json --fields name "$@" 2>/dev/null) || { echo 'Cannot resolve firmware packages.' >&2; exit 1; }
+printf '%s' "$result" | jsonfilter -e '@[*].name' | LC_ALL=C sort -u > "$tmp/baseline"
+[ -s "$tmp/baseline" ] || { echo 'Firmware dependency list is empty.' >&2; exit 1; }
+sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' -e 's/[<>=~].*$//' /etc/apk/world | LC_ALL=C sort -u > "$tmp/world"
+awk 'FILENAME == ARGV[1] { baseline[$0] = 1; next } !($0 in baseline)' "$tmp/baseline" "$tmp/world" > "$tmp/candidates"
+: > "$tmp/dependencies"
+while IFS= read -r package; do
+	[ -n "$package" ] || continue
+	result=$(apk query --from installed --recursive --format json --fields name "$package" 2>/dev/null) || { echo "Cannot resolve $package." >&2; exit 1; }
+	printf '%s' "$result" | jsonfilter -e '@[*].name' | awk -v root="$package" '$0 != root { print }' >> "$tmp/dependencies"
+done < "$tmp/candidates"
+awk 'FILENAME == ARGV[1] { dependency[$0] = 1; next } !($0 in dependency)' "$tmp/dependencies" "$tmp/candidates" | LC_ALL=C sort -u

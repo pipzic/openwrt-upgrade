@@ -1,0 +1,146 @@
+#!/bin/sh
+# shellcheck disable=SC3043  # local is supported by BusyBox ash and dash
+# Built-in hook: external overlay (extroot) on a USB or SATA disk.
+# Active only when an enabled fstab mount on /overlay is mounted by UUID; the UUID is
+# recorded before the flash and drives the later events.
+# Events: image-packages, pre-upgrade, firstboot, pre-restore. Other events: exit 0.
+
+set -eu
+# Section names such as @mount[0] must not be taken for glob patterns.
+set -f
+
+ROOT=${OU_ROOT:-}
+CONFIG=$ROOT/etc/openwrt-upgrade
+LIBEXEC=$ROOT/usr/libexec/openwrt-upgrade
+state=${OU_STATE_DIR:?}
+event=${1-}
+backup_id=${OU_BACKUP_ID-}
+
+block_line() {
+	block info | awk -v uuid="$1" 'index($0, "UUID=\"" uuid "\"") { print; exit }'
+}
+
+is_mounted_overlay() {
+	[ -n "$(block info | awk -v uuid="$1" 'index($0, "UUID=\"" uuid "\"") && index($0, "MOUNT=\"/overlay\"") { print "y"; exit }')" ]
+}
+
+# overlay_sections: fstab sections whose target is /overlay (not necessarily @mount[0]).
+overlay_sections() {
+	uci show fstab 2> /dev/null | sed -n "s/^fstab\.\(.*\)\.target='\/overlay'\$/\1/p"
+}
+
+# active_overlay: prints "<section> <uuid>" of the enabled /overlay mount that is mounted now.
+active_overlay() {
+	local sec uuid
+	for sec in $(overlay_sections); do
+		uuid=$(uci -q get "fstab.$sec.uuid" 2> /dev/null) || continue
+		[ "$(uci -q get "fstab.$sec.enabled" 2> /dev/null || echo 1)" != 0 ] || continue
+		is_mounted_overlay "$uuid" || continue
+		printf '%s %s\n' "$sec" "$uuid"
+		return 0
+	done
+	return 1
+}
+
+# section_of <uuid>: the /overlay section with this UUID.
+section_of() {
+	local sec
+	for sec in $(overlay_sections); do
+		if [ "$(uci -q get "fstab.$sec.uuid" 2> /dev/null)" = "$1" ]; then
+			printf '%s\n' "$sec"
+			return 0
+		fi
+	done
+	return 1
+}
+
+case $event in
+	image-packages)
+		active=$(active_overlay) || exit 0
+		uuid=${active#* }
+		line=$(block_line "$uuid")
+		device=${line%%:*}
+		fstype=$(printf '%s\n' "$line" | sed -n 's/.* TYPE="\([^"]*\)".*/\1/p')
+		# The disk must be readable in early boot: the block layer, its file system and,
+		# for a USB disk, the USB storage drivers. kmod-usb3 is reported for any USB disk.
+		echo block-mount
+		case $fstype in
+			'') ;;
+			ext2 | ext3 | ext4) echo kmod-fs-ext4 ;;
+			*[!a-z0-9]*) ;;
+			*) echo "kmod-fs-$fstype" ;;
+		esac
+		case $(readlink -f "$ROOT/sys/class/block/${device##*/}" 2> /dev/null || :) in
+			*/usb*) printf 'kmod-usb-storage\nkmod-usb3\n' ;;
+		esac
+		;;
+	pre-upgrade)
+		if active=$(active_overlay); then
+			uuid=${active#* }
+			case $backup_id in '' | *[!0-9.-]*) echo 'invalid backup identifier' >&2; exit 1 ;; esac
+			if [ -e "$ROOT/overlay/.openwrt-upgrade-backup-$backup_id" ]; then
+				echo 'a backup for this operation already exists' >&2
+				exit 1
+			fi
+			# The staging copy is small, but a full disk breaks the first boot.
+			free=$(df -Pk "$ROOT/overlay" | awk 'NR == 2 { print $4 }')
+			min=${OU_EXTROOT_MIN_FREE_KB:-32768}
+			case $free in '' | *[!0-9]*) echo 'cannot read the free space of the external disk' >&2; exit 1 ;; esac
+			if [ "$free" -lt "$min" ]; then
+				echo "the external disk has less than $min KiB free" >&2
+				exit 1
+			fi
+			printf '%s\n' "$uuid" > "$state/uuid.new"
+			mv "$state/uuid.new" "$state/uuid"
+			printf '%s\n' "$backup_id" > "$state/backup-id"
+		else
+			rm -f "$state/uuid" "$state/backup-id"
+		fi
+		;;
+	firstboot)
+		[ -s "$state/uuid" ] || exit 0
+		uuid=$(cat "$state/uuid")
+		case $backup_id in '' | *[!0-9.-]*) echo 'invalid backup identifier' >&2; exit 1 ;; esac
+		line=$(block_line "$uuid")
+		device=${line%%:*}
+		if [ -z "$line" ]; then
+			echo 'the external disk is not visible yet' >&2
+			exit 75
+		fi
+		sec=$(section_of "$uuid") || { echo 'no fstab mount for the external disk' >&2; exit 1; }
+		if awk -v device="$device" '$1 == device { found = 1 } END { exit !found }' "$ROOT/proc/mounts"; then
+			if [ -f "$ROOT/overlay/.openwrt-upgrade-backup-$backup_id/ready" ]; then exit 0; fi
+			echo 'the external disk is already mounted; refusing to replace an active overlay' >&2
+			exit 1
+		fi
+		mountpoint=$(mktemp -d "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+		# Whatever happens, the mount in the fstab of this system stays enabled.
+		# shellcheck disable=SC2329  # runs from the trap below
+		cleanup() {
+			umount "$mountpoint" 2> /dev/null || :
+			rmdir "$mountpoint" 2> /dev/null || :
+			uci set "fstab.$sec.enabled=1" || :
+			uci commit fstab || :
+		}
+		uci set "fstab.$sec.enabled=0"
+		uci commit fstab
+		trap cleanup EXIT
+		trap 'exit 1' HUP INT TERM
+		mount "$device" "$mountpoint"
+		sh "$LIBEXEC/extroot-stage" "$mountpoint" "$ROOT/overlay" "$CONFIG"
+		uci -c "$mountpoint/upper/etc/config" set "fstab.$sec.enabled=1"
+		uci -c "$mountpoint/upper/etc/config" commit fstab
+		touch "$mountpoint/.openwrt-upgrade-backup-$backup_id/ready"
+		sync
+		# Exit code 3: the router must reboot into the new external overlay.
+		exit 3
+		;;
+	pre-restore)
+		[ -s "$state/uuid" ] || exit 0
+		if ! is_mounted_overlay "$(cat "$state/uuid")"; then
+			echo 'waiting for the external overlay to be mounted' >&2
+			exit 75
+		fi
+		;;
+esac
+exit 0

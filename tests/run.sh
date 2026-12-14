@@ -1,0 +1,951 @@
+#!/bin/sh
+# Test suite for openwrt-upgrade. POSIX sh; run it with sh or dash (scripts/check.sh runs both).
+# Everything happens in a temporary root with mocks for uci, apk, owut, docker, block and mount.
+# TEST_SH names the shell that runs the package scripts (they call "sh"; a shim on PATH maps it).
+
+# shellcheck disable=SC1090,SC2016,SC2034,SC2086,SC2115  # sourcing the tool, mock scripts in quotes, $ROOT-relative globs
+set -eu
+
+project=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
+files="$project/packages/openwrt-upgrade/files"
+core_rel=usr/sbin/openwrt-upgrade
+test_dir=$(mktemp -d)
+trap 'rm -rf "$test_dir"' EXIT HUP INT TERM
+
+root="$test_dir/root"
+bin="$test_dir/bin"
+sleepfail="$test_dir/bin-sleepfail"
+MOCK_DIR="$test_dir/mock"
+MOCK_DISK="$test_dir/disk"
+MOCK_DISK_OUT="$test_dir/disk-out"
+out="$test_dir/out"
+err="$test_dir/err"
+mkdir -p "$bin" "$sleepfail" "$MOCK_DIR"
+core="$root/$core_rel"
+rc=0
+
+# ---------- mocks ----------
+
+shell_path=$(command -v "${TEST_SH:-sh}")
+printf '#!/bin/sh\nexec "%s" "$@"\n' "$shell_path" > "$bin/sh"
+
+cat > "$bin/uci" <<'EOF'
+#!/bin/sh
+d=$MOCK_DIR
+db=$d/uci.db
+printf 'uci %s\n' "$*" >> "$d/uci.calls"
+alt=
+while :; do
+	case ${1-} in
+		-q) shift ;;
+		-c) alt=1; shift 2 ;;
+		*) break ;;
+	esac
+done
+cmd=${1-}
+[ $# -eq 0 ] || shift
+touch "$db"
+current() { awk -v k="$1" 'index($0, k "=") == 1 { v = substr($0, length(k) + 2); f = 1 } END { if (!f) exit 1; print v }' "$db"; }
+case $cmd in
+	get) current "$1"; exit $? ;;
+	show) cat "$d/$1.show" 2> /dev/null ;;
+	set) [ -z "$alt" ] || exit 0; printf '%s=%s\n' "${1%%=*}" "${1#*=}" >> "$db" ;;
+	add_list)
+		key=${1%%=*}
+		cur=$(current "$key" || :)
+		printf '%s=%s\n' "$key" "${cur:+$cur }${1#*=}" >> "$db"
+		;;
+	del_list)
+		key=${1%%=*}
+		cur=$(current "$key" || :)
+		new=$(printf '%s' "$cur" | tr ' ' '\n' | grep -vx "${1#*=}" | tr '\n' ' ' | sed 's/ $//')
+		printf '%s=%s\n' "$key" "$new" >> "$db"
+		;;
+esac
+exit 0
+EOF
+
+cat > "$bin/apk" <<'EOF'
+#!/bin/sh
+d=$MOCK_DIR
+printf 'apk %s\n' "$*" >> "$d/apk.calls"
+case ${1-} in
+	update)
+		[ ! -f "$d/apk.update-out" ] || cat "$d/apk.update-out"
+		exit "$(cat "$d/apk.update-rc" 2> /dev/null || echo 0)"
+		;;
+	info)
+		case $2 in
+			-e) grep -qx -- "$3" "$d/apk.installed" 2> /dev/null; exit $? ;;
+			--who-owns)
+				if grep -qx -- "${3##*/}" "$d/apk.owned-keys" 2> /dev/null; then
+					echo "$3 is owned by some-package-1.0"
+				else
+					echo "ERROR: $3: Could not find owner package" >&2
+					exit 1
+				fi
+				;;
+		esac
+		;;
+	add)
+		if [ "$2" = --simulate ]; then
+			echo "(1/1) Installing $3 (1.0-r1)"
+			if grep -qx -- "$3" "$d/apk.upgrading" 2> /dev/null; then echo '(2/2) Upgrading libbase (1.0-r1 -> 1.1-r1)'; fi
+			exit 0
+		fi
+		if grep -qx -- "$2" "$d/apk.fail-add" 2> /dev/null; then echo "ERROR: unable to select packages: $2" >&2; exit 1; fi
+		printf '%s\n' "$2" >> "$d/apk.installed"
+		;;
+	policy) cat "$d/apk.policy.$2" 2> /dev/null ;;
+esac
+exit 0
+EOF
+
+cat > "$bin/owut" <<'EOF'
+#!/bin/sh
+d=$MOCK_DIR
+printf '%s\n' "$*" >> "$d/owut.log"
+case $1 in
+	download)
+		while [ $# -gt 0 ]; do
+			if [ "$1" = --image ]; then printf 'image\n' > "$2"; fi
+			shift
+		done
+		;;
+	install) exit "$(cat "$d/owut.install-rc" 2> /dev/null || echo 0)" ;;
+esac
+exit 0
+EOF
+
+cat > "$bin/docker" <<'EOF'
+#!/bin/sh
+d=$MOCK_DIR
+case $1 in
+	info) [ ! -f "$d/docker-down" ]; exit $? ;;
+	ps) printf 'app1\n' ;;
+	start) : > "$d/container-started" ;;
+	network)
+		case $2 in
+			ls) if [ -f "$d/macvlan" ]; then echo lan-vlan; fi ;;
+			connect) [ "$3" = --ip ] && [ "$4" = 192.0.2.7 ] && : > "$d/network-connected" ;;
+		esac
+		;;
+	inspect)
+		case $3 in
+			*IPAMConfig*) echo 'testnet 192.0.2.7' ;;
+			*NetworkSettings.Networks*) if [ -f "$d/network-connected" ]; then echo 'testnet 192.0.2.7'; fi ;;
+			*) if [ -f "$d/container-started" ]; then echo 'running healthy'; else echo 'exited none'; fi ;;
+		esac
+		;;
+esac
+exit 0
+EOF
+
+cat > "$bin/block" <<'EOF'
+#!/bin/sh
+cat "$MOCK_DIR/block.info" 2> /dev/null
+exit 0
+EOF
+
+cat > "$bin/mount" <<'EOF'
+#!/bin/sh
+printf 'mount %s\n' "$*" >> "$MOCK_DIR/mount.log"
+cp -R "$MOCK_DISK/." "$2/"
+EOF
+
+cat > "$bin/umount" <<'EOF'
+#!/bin/sh
+printf 'umount %s\n' "$*" >> "$MOCK_DIR/mount.log"
+rm -rf "$MOCK_DISK_OUT"
+mkdir -p "$MOCK_DISK_OUT"
+cp -R "$1/." "$MOCK_DISK_OUT/"
+rm -rf "${1:?}"/* "${1:?}"/.[!.]*
+exit 0
+EOF
+
+cat > "$bin/logger" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+
+cat > "$bin/reboot" <<'EOF'
+#!/bin/sh
+: > "$MOCK_DIR/rebooted"
+EOF
+
+cat > "$sleepfail/sleep" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+chmod 755 "$bin"/* "$sleepfail"/*
+
+PATH="$bin:$PATH"
+OU_ROOT=$root
+OU_IMAGE="$test_dir/firmware.bin"
+export PATH OU_ROOT OU_IMAGE MOCK_DIR MOCK_DISK MOCK_DISK_OUT
+
+# ---------- helpers ----------
+
+fail() {
+	printf 'FAIL: %s\n' "$*" >&2
+	if [ -n "${TEST_DEBUG-}" ]; then cat "$MOCK_DIR/apk.calls" "$root/etc/openwrt-upgrade/upgrade.log" "$err" >&2 2>/dev/null; find "$MOCK_DISK_OUT" "$MOCK_DISK" >&2 2>/dev/null; cat "$MOCK_DIR/mount.log" >&2 2>/dev/null; fi
+	exit 1
+}
+pass() { printf 'ok - %s\n' "$*"; }
+eq() { [ "$1" = "$2" ] || fail "$3: expected [$2], got [$1]"; }
+has() { grep -qF -- "$2" "$1" 2> /dev/null || fail "$3: [$2] not found in $1"; }
+hasnt() { if grep -qF -- "$2" "$1" 2> /dev/null; then fail "$3: [$2] found in $1"; fi; }
+has_line() { grep -qxF -- "$2" "$1" 2> /dev/null || fail "$3: line [$2] not found in $1"; }
+no_line() { if grep -qxF -- "$2" "$1" 2> /dev/null; then fail "$3: line [$2] found in $1"; fi; }
+want_rc() { eq "$rc" "$1" "$2 (exit code)"; }
+
+# ou <args>: runs the tool; sets rc, writes $out and $err.
+ou() { rc=0; sh "$core" "$@" > "$out" 2> "$err" || rc=$?; [ -z "${TEST_DEBUG-}" ] || { cat "$out" "$err"; }; }
+
+# core_run <function> [args]: calls a function of the tool in a subshell.
+core_run() { ( OU_SOURCE_ONLY=1; . "$core"; "$@" ); }
+
+cfg() { printf '%s\n' "$root/etc/openwrt-upgrade/$1"; }
+
+uci_db() { printf '%s=%s\n' "$1" "$2" >> "$MOCK_DIR/uci.db"; }
+
+new_root() {
+	rm -rf "$root" "$MOCK_DIR" "$MOCK_DISK" "$MOCK_DISK_OUT" "$OU_IMAGE"
+	mkdir -p "$root" "$MOCK_DIR"
+	cp -R "$files/." "$root/"
+	mkdir -p "$root/etc/apk/repositories.d" "$root/etc/apk/keys" "$root/overlay/upper" "$root/proc" "$root/var/run"
+	: > "$root/proc/mounts"
+	: > "$MOCK_DIR/uci.db"
+	: > "$MOCK_DIR/apk.installed"
+	printf 'base-files\n' > "$MOCK_DIR/apk.installed"
+	printf "DISTRIB_RELEASE='25.12.5'\n" > "$root/etc/openwrt_release"
+	cat > "$root/etc/apk/repositories.d/distfeeds.list" <<'LIST'
+https://downloads.example.org/releases/25.12.6/packages/aarch64_generic/base/packages.adb
+https://downloads.example.org/releases/25.12.6/packages/aarch64_generic/packages/packages.adb
+LIST
+	printf 'block-mount\ndocker\nhtop\nkernel=6.12.74-r1\nlibc=1.2.5-r5\n' > "$root/etc/apk/world"
+	printf 'phase\n' > /dev/null
+}
+
+# profile_ready: a profile and a world snapshot, as after the first run.
+profile_ready() {
+	printf 'docker\nhtop\n' > "$(cfg packages)"
+	printf 'block-mount\ndocker\nhtop\nkernel\nlibc\n' | sed '/^kernel$/d;/^libc$/d' > "$(cfg world)"
+	printf 'idle\n' > "$(cfg phase)"
+}
+
+# mkhook <dir> <file name> <script body>
+mkhook() {
+	mkdir -p "$1"
+	printf '#!/bin/sh\n%s\n' "$3" > "$1/$2"
+}
+
+user_hooks="etc/openwrt-upgrade/hooks.d"
+builtin_hooks="usr/share/openwrt-upgrade/hooks.d"
+
+dead_pid() {
+	sh -c 'exit 0' &
+	_pid=$!
+	wait "$_pid"
+	printf '%s\n' "$_pid"
+}
+
+# ---------- install ----------
+
+iroot="$test_dir/iroot"
+rm -rf "$iroot"
+mkdir -p "$iroot/etc/openwrt-upgrade" "$iroot/etc/apk"
+printf 'block-mount\n' > "$iroot/etc/apk/world"
+printf 'htop\n' > "$iroot/etc/openwrt-upgrade/packages"
+OU_ROOT="$iroot" sh "$project/install.sh" > "$out" 2>&1 || fail "install.sh: $(cat "$out")"
+for f in usr/sbin/openwrt-upgrade etc/init.d/openwrt-upgrade usr/libexec/openwrt-upgrade/detect usr/libexec/openwrt-upgrade/extroot-stage \
+	usr/libexec/openwrt-upgrade/firstboot usr/share/openwrt-upgrade/hooks.d/10-extroot usr/share/openwrt-upgrade/hooks.d/20-feeds \
+	usr/share/openwrt-upgrade/hooks.d/50-docker lib/upgrade/keep.d/openwrt-upgrade etc/config/openwrt-upgrade; do
+	[ -f "$iroot/$f" ] || fail "install: $f is missing"
+done
+eq "$(cat "$iroot/etc/openwrt-upgrade/packages")" htop 'profile survives the install'
+for entry in /usr/sbin/openwrt-upgrade /usr/libexec/openwrt-upgrade/ /usr/share/openwrt-upgrade/ /etc/init.d/openwrt-upgrade \
+	/etc/rc.d/S98openwrt-upgrade /etc/openwrt-upgrade/ /etc/config/openwrt-upgrade /lib/upgrade/keep.d/openwrt-upgrade; do
+	has_line "$iroot/lib/upgrade/keep.d/openwrt-upgrade" "$entry" 'keep.d'
+done
+printf "option autosave '0'\n" >> "$iroot/etc/config/openwrt-upgrade"
+OU_ROOT="$iroot" sh "$project/install.sh" > "$out" 2>&1 || fail 'second install'
+has "$iroot/etc/config/openwrt-upgrade" "option autosave '0'" 'edited config is kept'
+pass 'install'
+
+# ---------- profile: init, save, add, remove ----------
+
+new_root
+printf '#!/bin/sh\nprintf "docker\\nhtop\\n"\n' > "$root/usr/libexec/openwrt-upgrade/detect"
+ou status
+want_rc 0 status
+has "$out" 'phase=idle' status
+ou init
+want_rc 0 init
+eq "$(cat "$(cfg packages)")" "$(printf 'docker\nhtop')" 'init profile'
+eq "$(cat "$(cfg world)")" "$(printf 'block-mount\ndocker\nhtop\nkernel\nlibc')" 'init world is stripped of versions'
+ou save
+want_rc 0 'save unchanged'
+inode_packages=$(ls -i "$(cfg packages)")
+inode_world=$(ls -i "$(cfg world)")
+ou save
+eq "$(ls -i "$(cfg packages)")" "$inode_packages" 'unchanged save does not rewrite the profile'
+eq "$(ls -i "$(cfg world)")" "$inode_world" 'unchanged save does not rewrite the world snapshot'
+printf 'block-mount\ndocker\nkernel=6.12.80-r1\nlibc=1.2.5-r6\nnew-package\n' > "$root/etc/apk/world"
+ou save
+want_rc 0 'save changed'
+has_line "$(cfg packages)" new-package 'new package is added'
+no_line "$(cfg packages)" htop 'removed package leaves the profile'
+no_line "$(cfg packages)" kernel 'pins are not stored'
+profile_before=$(cat "$(cfg packages)")
+: > "$root/etc/apk/world"
+ou save
+want_rc 1 'empty world is refused'
+eq "$(cat "$(cfg packages)")" "$profile_before" 'profile unchanged after the refusal'
+printf 'block-mount\n' > "$root/etc/apk/world"
+ou add 'bad name'
+want_rc 2 'add with a bad name'
+ou add '-rf'
+want_rc 2 'add with a leading dash'
+ou add htop
+want_rc 0 add
+has_line "$(cfg packages)" htop add
+ou remove htop
+want_rc 0 remove
+no_line "$(cfg packages)" htop remove
+ou remove 'x;y'
+want_rc 2 'remove with a bad name'
+printf 'prepared\n' > "$(cfg phase)"
+ou save
+want_rc 4 'save during an upgrade'
+# stale lock is taken over, a live one blocks
+printf 'idle\n' > "$(cfg phase)"
+mkdir -p "$root/var/run/openwrt-upgrade.lock"
+dead_pid > "$root/var/run/openwrt-upgrade.lock/pid"
+ou save
+want_rc 0 'stale lock is taken over'
+mkdir -p "$root/var/run/openwrt-upgrade.lock"
+printf '%s\n' "$$" > "$root/var/run/openwrt-upgrade.lock/pid"
+ou save
+want_rc 75 'live lock blocks'
+rm -rf "$root/var/run/openwrt-upgrade.lock"
+pass 'profile commands'
+
+# ---------- image dispositions ----------
+
+new_root
+profile_ready
+cat > "$MOCK_DIR/apk.policy.curl" <<'EOF'
+curl policy:
+  8.5.0-r1:
+    lib/apk/db/installed
+    https://downloads.example.org/releases/25.12.6/packages/aarch64_generic/base/packages.adb
+EOF
+cat > "$MOCK_DIR/apk.policy.privpkg" <<'EOF'
+privpkg policy:
+  1.0-r1:
+    https://feeds.example.org/releases/25.12.6/packages.adb
+EOF
+ou image add curl
+want_rc 0 'image add official'
+has "$MOCK_DIR/uci.db" 'openwrt-upgrade.main.image_package=curl' 'image add stores the package'
+ou image add curl
+want_rc 0 'image add twice'
+eq "$(grep -c add_list "$MOCK_DIR/uci.calls")" 1 'image add twice stores once'
+ou image add privpkg
+want_rc 2 'image add third-party'
+has "$err" not_official 'third-party refusal reason'
+ou image add unknownpkg
+want_rc 2 'image add unknown package'
+ou image add 'bad name'
+want_rc 2 'image add with a bad name'
+ou analyze
+want_rc 0 analyze
+has "$out" "$(printf 'curl\tbaked\tunknown')" 'analyze shows the baked package'
+has "$out" "$(printf 'htop\trestore\tunknown')" 'analyze shows the restored package'
+ou image remove curl
+want_rc 0 'image remove'
+ou analyze
+hasnt "$out" curl 'removed image package is gone'
+ou hooks
+has "$out" "$(printf 'docker\tbuiltin\tenabled')" 'hooks list'
+uci_db openwrt-upgrade.main.disabled_hook docker
+ou hooks
+has "$out" "$(printf 'docker\tbuiltin\tdisabled')" 'disabled hook is listed as disabled'
+pass 'image dispositions'
+
+# ---------- hook runner ----------
+
+new_root
+rm -f "$root/$builtin_hooks"/*
+mkhook "$root/$builtin_hooks" 10-a 'echo "ran-a $OU_EVENT"'
+mkhook "$root/$builtin_hooks" 20-b 'echo ran-b-builtin'
+mkhook "$root/$user_hooks" 20-b 'echo ran-b-user'
+mkhook "$root/$user_hooks" 15-c 'echo ran-c; echo "warning: disk is low"'
+mkhook "$root/$user_hooks" 30-d 'echo ran-d'
+echo 'not a hook' > "$root/$user_hooks/README"
+uci_db openwrt-upgrade.main.disabled_hook d
+core_run run_hooks pre-upgrade || fail 'run_hooks pre-upgrade'
+eq "$(grep -o 'ran-[a-z-]*' "$(cfg upgrade.log)" | tr '\n' ' ')" 'ran-a ran-c ran-b-user ' 'order, override and disabled hooks'
+has "$(cfg upgrade.log)" '[a] ran-a pre-upgrade' 'log prefix and event argument'
+has "$(cfg warnings)" '[c] disk is low' 'warning lines are captured'
+[ -d "$root/etc/openwrt-upgrade/state/a" ] || fail 'state directory is created'
+ou hooks
+has "$out" "$(printf 'b\tuser\tenabled')" 'user hook wins'
+
+rm -f "$root/$user_hooks"/* "$root/$builtin_hooks"/*
+mkhook "$root/$builtin_hooks" 10-code '[ "$1" != "frobnicate" ] || exit 0; exit "$(cat "$OU_ROOT/hook-rc")"'
+for case_line in 'firstboot 0 0' 'firstboot 3 3' 'firstboot 75 75' 'firstboot 1 1' 'firstboot 7 1' \
+	'pre-upgrade 3 1' 'pre-upgrade 75 1' 'pre-upgrade 1 1' 'pre-upgrade 0 0' \
+	'image-packages 75 1' 'pre-restore 75 75' 'pre-restore 3 1' 'post-restore 75 75' 'post-restore 1 1'; do
+	set -- $case_line
+	printf '%s\n' "$2" > "$root/hook-rc"
+	got=0
+	core_run run_hooks "$1" || got=$?
+	eq "$got" "$3" "hook exit code $2 in event $1"
+done
+printf '1\n' > "$root/hook-rc"
+got=0
+core_run run_hooks pre-restore soft || got=$?
+eq "$got" 0 'soft mode turns failure into a warning'
+core_run run_hooks frobnicate || fail 'unknown event'
+mkhook "$root/$user_hooks" 90-z 'echo ran-z'
+printf '75\n' > "$root/hook-rc"
+got=0
+core_run run_hooks post-restore all || got=$?
+eq "$got" 75 'all mode returns 75 at the end'
+has "$(cfg upgrade.log)" ran-z 'all mode runs the later hooks'
+got=0
+core_run run_hooks pre-restore soft || got=$?
+eq "$got" 75 'soft mode stops at 75'
+
+rm -f "$root/$user_hooks"/* "$root/$builtin_hooks"/*
+mkhook "$root/$builtin_hooks" 10-env 'env | grep "^OU_" | sort'
+( OU_SOURCE_ONLY=1; . "$core"; FROM_RELEASE=25.12.5; TO_RELEASE=25.12.6; BACKUP_ID=25.12.6-7; run_hooks pre-upgrade )
+has "$(cfg upgrade.log)" 'OU_EVENT=pre-upgrade' 'env event'
+has "$(cfg upgrade.log)" "OU_STATE_DIR=$root/etc/openwrt-upgrade/state/env" 'env state dir'
+has "$(cfg upgrade.log)" 'OU_FROM_RELEASE=25.12.5' 'env from release'
+has "$(cfg upgrade.log)" 'OU_TO_RELEASE=25.12.6' 'env to release'
+has "$(cfg upgrade.log)" 'OU_BACKUP_ID=25.12.6-7' 'env backup id'
+has "$(cfg upgrade.log)" "OU_ROOT=$root" 'env root'
+
+rm -f "$root/$builtin_hooks"/*
+mkhook "$root/$builtin_hooks" 10-slow 'exec sleep 30'
+uci_db openwrt-upgrade.main.hook_timeout 1
+started=$(date +%s)
+got=0
+core_run run_hooks pre-upgrade || got=$?
+elapsed=$(($(date +%s) - started))
+eq "$got" 1 'timeout is a failure'
+[ "$elapsed" -lt 15 ] || fail "timeout took $elapsed seconds"
+has "$(cfg upgrade.log)" 'timed out after 1 seconds' 'timeout is logged'
+pass 'hook runner'
+
+# built-in hooks answer unknown events with 0
+new_root
+for hook in "$root/$builtin_hooks"/*; do
+	env OU_STATE_DIR="$test_dir/state-unknown" sh "$hook" frobnicate || fail "$hook must exit 0 on an unknown event"
+done
+pass 'built-in hooks ignore unknown events'
+
+# ---------- restore ----------
+
+restore_setup() {
+	new_root
+	profile_ready
+	printf 'alpha\nbeta\ngamma\n' > "$(cfg packages)"
+	printf 'staged\n' > "$(cfg phase)"
+}
+
+restore_setup
+printf 'beta\n' > "$MOCK_DIR/apk.fail-add"
+ou restore
+want_rc 0 'restore with one failing package'
+has_line "$MOCK_DIR/apk.installed" alpha 'alpha installed'
+has_line "$MOCK_DIR/apk.installed" gamma 'gamma installed after the failure'
+no_line "$MOCK_DIR/apk.installed" beta 'beta failed'
+has "$(cfg warnings)" 'cannot install beta' 'failure is a warning'
+eq "$(cat "$(cfg phase)")" idle 'phase is idle'
+eq "$(cat "$(cfg result)")" warnings 'result is warnings'
+has_line "$(cfg packages)" beta 'failed package stays in the profile'
+: > "$MOCK_DIR/apk.fail-add"
+ou retry
+want_rc 0 retry
+has_line "$MOCK_DIR/apk.installed" beta 'retry installs the failed package'
+eq "$(cat "$(cfg result)")" ok 'retry result'
+
+restore_setup
+printf 'openwrt-upgrade\nalpha\nbeta\n' > "$(cfg packages)"
+ou restore
+want_rc 0 'restore order'
+last_add=$(grep '^apk add [a-z-]*$' "$MOCK_DIR/apk.calls" | tail -n 1)
+eq "$last_add" 'apk add openwrt-upgrade' 'own package is installed last'
+eq "$(cat "$(cfg result)")" ok 'clean restore result'
+
+restore_setup
+printf 'ERROR: https://downloads.example.org/releases/25.12.6/packages/aarch64_generic/base/packages.adb: UNTRUSTED signature\nOK: 100 distinct packages available\n' > "$MOCK_DIR/apk.update-out"
+ou restore
+want_rc 75 'official repository failure'
+eq "$(cat "$(cfg phase)")" staged 'phase stays staged'
+no_line "$MOCK_DIR/apk.installed" alpha 'nothing is installed while the official feed fails'
+printf '' > "$MOCK_DIR/apk.update-out"
+printf '1\n' > "$MOCK_DIR/apk.update-rc"
+ou restore
+want_rc 75 'apk update failure without details'
+rm -f "$MOCK_DIR/apk.update-rc"
+
+restore_setup
+printf 'WARNING: https://feeds.example.org/releases/25.12.6/packages.adb: UNTRUSTED signature\nOK: 100 distinct packages available\n' > "$MOCK_DIR/apk.update-out"
+ou restore
+want_rc 0 'third-party repository failure'
+has_line "$MOCK_DIR/apk.installed" alpha 'packages are still installed'
+has "$(cfg warnings)" 'third-party repository problem' 'third-party failure is a warning'
+eq "$(cat "$(cfg result)")" warnings 'result with a third-party problem'
+
+restore_setup
+printf 'beta\n' > "$MOCK_DIR/apk.upgrading"
+ou restore
+want_rc 0 'simulate guard'
+no_line "$MOCK_DIR/apk.installed" beta 'package that would upgrade a base package is skipped'
+has_line "$MOCK_DIR/apk.installed" alpha 'other packages are installed'
+has "$(cfg warnings)" 'skipped beta' 'skip is a warning'
+
+restore_setup
+ou retry
+want_rc 4 'retry outside idle'
+ou restore
+want_rc 0 'restore ok'
+ou restore
+want_rc 4 'second restore has nothing to do'
+
+# pre-restore 75 waits without a limit
+restore_setup
+mkhook "$root/$user_hooks" 90-wait '[ "$1" = pre-restore ] && exit 75; exit 0'
+uci_db openwrt-upgrade.main.retry_limit 1
+for _ in 1 2 3; do
+	ou restore
+	want_rc 75 'pre-restore waits'
+done
+eq "$(cat "$(cfg phase)")" staged 'still staged after many waits'
+
+# post-restore 75 is retried up to retry_limit, then a warning
+restore_setup
+mkhook "$root/$user_hooks" 90-late '[ "$1" = post-restore ] && exit 75; exit 0'
+uci_db openwrt-upgrade.main.retry_limit 2
+ou restore
+want_rc 75 'post-restore retry 1'
+ou restore
+want_rc 75 'post-restore retry 2'
+ou restore
+want_rc 0 'post-restore gives up after the limit'
+has "$(cfg warnings)" 'did not finish' 'give-up warning'
+eq "$(cat "$(cfg phase)")" idle 'phase after give-up'
+pass 'restore'
+
+# ---------- feeds hook ----------
+
+new_root
+hook_feeds="$root/$builtin_hooks/20-feeds"
+state_feeds="$test_dir/state-feeds"
+rm -rf "$state_feeds"
+mkdir -p "$state_feeds"
+printf 'KEY\n' > "$root/etc/apk/keys/owned.pem"
+printf 'KEY\n' > "$root/etc/apk/keys/custom.pem"
+printf 'owned.pem\n' > "$MOCK_DIR/apk.owned-keys"
+cat > "$root/etc/apk/repositories.d/custom.list" <<'EOF'
+https://feeds.example.org/releases/25.12.5/packages/aarch64_generic/packages.adb
+https://feeds.example.org/25.12/stable/25.12.50/x/packages.adb
+https://feeds.example.org/snapshots/25.12.5.1/packages.adb
+EOF
+env OU_STATE_DIR="$state_feeds" OU_FROM_RELEASE=25.12.5 sh "$hook_feeds" pre-upgrade || fail 'feeds pre-upgrade'
+[ -f "$state_feeds/keys/custom.pem" ] || fail 'unowned key is saved'
+[ ! -e "$state_feeds/keys/owned.pem" ] || fail 'owned key must not be saved'
+[ -f "$state_feeds/repositories.d/custom.list" ] || fail 'custom list is saved'
+[ ! -e "$state_feeds/repositories.d/distfeeds.list" ] || fail 'distfeeds.list must not be saved'
+eq "$(cat "$state_feeds/release")" 25.12.5 'release is saved'
+rm -f "$root/etc/apk/keys/custom.pem" "$root/etc/apk/repositories.d/custom.list"
+distfeeds_before=$(cat "$root/etc/apk/repositories.d/distfeeds.list")
+env OU_STATE_DIR="$state_feeds" OU_TO_RELEASE=26.1.0 sh "$hook_feeds" pre-restore || fail 'feeds pre-restore'
+[ -f "$root/etc/apk/keys/custom.pem" ] || fail 'key is restored'
+restored="$root/etc/apk/repositories.d/custom.list"
+has_line "$restored" 'https://feeds.example.org/releases/26.1.0/packages/aarch64_generic/packages.adb' 'release segment is rewritten'
+has_line "$restored" 'https://feeds.example.org/26.1/stable/25.12.50/x/packages.adb' 'series segment is rewritten, a longer segment is not'
+has_line "$restored" 'https://feeds.example.org/snapshots/25.12.5.1/packages.adb' 'partial segment is untouched'
+eq "$(cat "$root/etc/apk/repositories.d/distfeeds.list")" "$distfeeds_before" 'distfeeds.list is not touched'
+env OU_STATE_DIR="$state_feeds" OU_TO_RELEASE=25.12.6 sh "$hook_feeds" pre-restore || fail 'feeds pre-restore same series'
+has_line "$restored" 'https://feeds.example.org/releases/25.12.6/packages/aarch64_generic/packages.adb' 'patch release is rewritten'
+has_line "$restored" 'https://feeds.example.org/25.12/stable/25.12.50/x/packages.adb' 'same series is left alone'
+pass 'feeds hook'
+
+# ---------- extroot hook ----------
+
+new_root
+hook_extroot="$root/$builtin_hooks/10-extroot"
+state_ext="$root/etc/openwrt-upgrade/state/extroot"
+mkdir -p "$state_ext"
+cat > "$MOCK_DIR/fstab.show" <<'EOF'
+fstab.@mount[0]=mount
+fstab.@mount[0].target='/mnt/data'
+fstab.@mount[0].uuid='data-uuid'
+fstab.@mount[0].enabled='1'
+fstab.@mount[1]=mount
+fstab.@mount[1].target='/overlay'
+fstab.@mount[1].uuid='u-1'
+fstab.@mount[1].enabled='1'
+EOF
+uci_db 'fstab.@mount[0].uuid' data-uuid
+uci_db 'fstab.@mount[0].enabled' 1
+uci_db 'fstab.@mount[1].uuid' u-1
+uci_db 'fstab.@mount[1].enabled' 1
+mkdir -p "$root/sys/devices/pci0/usb1/1-1/block/sda/sda1" "$root/sys/class/block"
+ln -s ../../devices/pci0/usb1/1-1/block/sda/sda1 "$root/sys/class/block/sda1"
+printf '/dev/sda1: UUID="u-1" TYPE="f2fs" MOUNT="/overlay"\n' > "$MOCK_DIR/block.info"
+ext() { rc=0; env OU_STATE_DIR="$state_ext" OU_BACKUP_ID=25.12.6-1 "$@" sh "$hook_extroot" "$EXT_EVENT" > "$out" 2> "$err" || rc=$?; }
+EXT_EVENT=image-packages ext
+want_rc 0 'extroot image-packages'
+eq "$(tr '\n' ' ' < "$out")" 'block-mount kmod-fs-f2fs kmod-usb-storage kmod-usb3 ' 'extroot image packages for a USB f2fs disk'
+rm -f "$root/sys/class/block/sda1"
+EXT_EVENT=image-packages ext
+eq "$(tr '\n' ' ' < "$out")" 'block-mount kmod-fs-f2fs ' 'no USB packages for a non-USB disk'
+printf '/dev/sda1: UUID="u-1" TYPE="f2fs"\n' > "$MOCK_DIR/block.info"
+EXT_EVENT=image-packages ext
+eq "$(cat "$out")" '' 'inactive when the disk is not the mounted overlay'
+printf '/dev/sda1: UUID="u-1" TYPE="f2fs" MOUNT="/overlay"\n' > "$MOCK_DIR/block.info"
+EXT_EVENT=pre-upgrade ext
+want_rc 0 'extroot pre-upgrade'
+eq "$(cat "$state_ext/uuid")" u-1 'uuid is recorded from the /overlay mount, not from @mount[0]'
+mkdir -p "$root/overlay/.openwrt-upgrade-backup-25.12.6-1"
+EXT_EVENT=pre-upgrade ext
+want_rc 1 'existing backup is refused'
+rmdir "$root/overlay/.openwrt-upgrade-backup-25.12.6-1"
+EXT_EVENT=pre-upgrade ext OU_EXTROOT_MIN_FREE_KB=999999999999
+want_rc 1 'low free space is refused'
+printf '/dev/sda1: UUID="u-1" TYPE="f2fs"\n' > "$MOCK_DIR/block.info"
+EXT_EVENT=pre-upgrade ext
+want_rc 0 'extroot pre-upgrade when inactive'
+[ ! -e "$state_ext/uuid" ] || fail 'stale uuid record is removed'
+
+# first boot: stage the disk
+printf 'u-1\n' > "$state_ext/uuid"
+printf '25.12.6-1\n' > "$(cfg backup-id)"
+mkdir -p "$MOCK_DISK/upper/opt/app" "$MOCK_DISK/upper/etc" "$MOCK_DISK/work" "$MOCK_DISK/docker"
+printf 'data\n' > "$MOCK_DISK/upper/opt/app/data"
+printf 'old system\n' > "$MOCK_DISK/upper/etc/old"
+printf 'docker image\n' > "$MOCK_DISK/docker/image"
+mkdir -p "$root/overlay/upper/etc/config"
+printf 'new config\n' > "$root/overlay/upper/etc/new-file"
+printf 'config fstab\n' > "$root/overlay/upper/etc/config/fstab"
+EXT_EVENT=firstboot ext
+want_rc 3 'extroot firstboot asks for a reboot'
+eq "$(cat "$MOCK_DISK_OUT/upper/opt/app/data")" data '/opt moves into the new layer'
+eq "$(cat "$MOCK_DISK_OUT/upper/etc/new-file")" 'new config' 'new system is copied'
+eq "$(cat "$MOCK_DISK_OUT/.openwrt-upgrade-backup-25.12.6-1/upper/etc/old")" 'old system' 'old layer is backed up'
+eq "$(cat "$MOCK_DISK_OUT/docker/image")" 'docker image' 'docker data stays in place'
+[ -f "$MOCK_DISK_OUT/.openwrt-upgrade-backup-25.12.6-1/ready" ] || fail 'ready marker'
+eq "$(cat "$MOCK_DISK_OUT/upper/etc/openwrt-upgrade/phase")" staged 'phase on the new disk layer'
+has "$MOCK_DIR/uci.calls" 'uci set fstab.@mount[1].enabled=0' 'mount is disabled while staging'
+has "$MOCK_DIR/uci.calls" "set fstab.@mount[1].enabled=1" 'mount is enabled again'
+has "$MOCK_DIR/uci.calls" 'uci -c ' 'new overlay fstab is edited'
+has "$MOCK_DIR/mount.log" 'mount /dev/sda1' 'disk is mounted'
+EXT_EVENT=pre-restore ext
+want_rc 75 'pre-restore waits until the disk is the overlay'
+printf '/dev/sda1: UUID="u-1" TYPE="f2fs" MOUNT="/overlay"\n' > "$MOCK_DIR/block.info"
+EXT_EVENT=pre-restore ext
+want_rc 0 'pre-restore passes once the disk is mounted'
+# already mounted
+printf '/dev/sda1 /overlay f2fs rw 0 0\n' > "$root/proc/mounts"
+EXT_EVENT=firstboot ext
+want_rc 1 'an active external overlay is not replaced'
+mkdir -p "$root/overlay/.openwrt-upgrade-backup-25.12.6-1"
+: > "$root/overlay/.openwrt-upgrade-backup-25.12.6-1/ready"
+EXT_EVENT=firstboot ext
+want_rc 0 'already staged disk is fine'
+: > "$root/proc/mounts"
+: > "$MOCK_DIR/block.info"
+EXT_EVENT=firstboot ext
+want_rc 75 'disk not visible yet: try again later'
+rm -f "$state_ext/uuid"
+EXT_EVENT=firstboot ext
+want_rc 0 'extroot firstboot is inactive without a recorded disk'
+pass 'extroot hook'
+
+# ---------- docker hook ----------
+
+new_root
+hook_docker="$root/$builtin_hooks/50-docker"
+state_dock="$root/etc/openwrt-upgrade/state/docker"
+mkdir -p "$state_dock"
+dock() { rc=0; env OU_STATE_DIR="$state_dock" sh "$hook_docker" "$1" > "$out" 2> "$err" || rc=$?; }
+printf 'dockerd\n' >> "$MOCK_DIR/apk.installed"
+dock image-packages
+eq "$(cat "$out")" '' 'no macvlan network: no extra package'
+: > "$MOCK_DIR/macvlan"
+dock image-packages
+eq "$(cat "$out")" kmod-macvlan 'macvlan network needs kmod-macvlan'
+dock pre-upgrade
+want_rc 0 'docker pre-upgrade'
+eq "$(cat "$state_dock/containers")" app1 'containers are saved'
+eq "$(cat "$state_dock/networks")" 'app1 testnet 192.0.2.7' 'networks with static IPs are saved'
+printf '#!/bin/sh\nexit 0\n' > "$root/etc/init.d/dockerd"
+chmod 755 "$root/etc/init.d/dockerd"
+: > "$MOCK_DIR/docker-down"
+dock post-restore
+want_rc 75 'docker not available yet'
+rm -f "$MOCK_DIR/docker-down"
+dock post-restore
+want_rc 0 'docker post-restore'
+[ -f "$MOCK_DIR/container-started" ] || fail 'container is started'
+[ -f "$MOCK_DIR/network-connected" ] || fail 'static address is reattached'
+rm -f "$state_dock/containers" "$state_dock/networks"
+printf 'base-files\n' > "$MOCK_DIR/apk.installed"
+printf 'old\n' > "$state_dock/containers"
+dock pre-upgrade
+[ ! -e "$state_dock/containers" ] || fail 'state is cleared when docker is not installed'
+dock post-restore
+want_rc 0 'docker post-restore without state'
+pass 'docker hook'
+
+# ---------- upgrade ----------
+
+upgrade_setup() {
+	new_root
+	profile_ready
+	printf 'dockerd\n' >> "$MOCK_DIR/apk.installed"
+	cat > "$MOCK_DIR/apk.policy.curl" <<'EOF'
+curl policy:
+  8.5.0-r1:
+    https://downloads.example.org/releases/25.12.6/packages/aarch64_generic/base/packages.adb
+EOF
+	uci_db openwrt-upgrade.main.image_package curl
+	: > "$MOCK_DIR/macvlan"
+}
+
+upgrade_setup
+ou upgrade 25.12.6
+want_rc 0 'upgrade'
+eq "$(cat "$(cfg phase)")" prepared 'phase is prepared'
+eq "$(cat "$(cfg target-version)")" 25.12.6 'target version'
+eq "$(cat "$(cfg from-release)")" 25.12.5 'from release'
+grep -q '^25\.12\.6-[0-9]*$' "$(cfg backup-id)" || fail 'backup id format'
+has "$MOCK_DIR/owut.log" 'download --version-to 25.12.6' 'owut download'
+has "$MOCK_DIR/owut.log" '--clean-slate' 'clean slate'
+has "$MOCK_DIR/owut.log" '--add curl kmod-macvlan' 'image set: UCI list and hook output'
+has "$MOCK_DIR/owut.log" '--init-script /usr/libexec/openwrt-upgrade/firstboot' 'generic init script'
+hasnt "$MOCK_DIR/owut.log" '--force' 'no --force for another version'
+has "$MOCK_DIR/owut.log" 'install --image' 'owut install'
+eq "$(cat "$root/etc/openwrt-upgrade/state/docker/networks")" 'app1 testnet 192.0.2.7' 'docker state is saved by the hook'
+ou upgrade 25.12.6
+want_rc 4 'second upgrade while prepared'
+
+upgrade_setup
+printf '1\n' > "$MOCK_DIR/owut.install-rc"
+ou upgrade 25.12.5
+want_rc 1 'failing owut install'
+has "$MOCK_DIR/owut.log" '--force' 'same version needs --force'
+eq "$(cat "$(cfg phase)")" idle 'phase returns to idle'
+[ -s "$(cfg backup-id)" ] || fail 'backup id is written'
+
+upgrade_setup
+mkhook "$root/$user_hooks" 90-block '[ "$1" = pre-upgrade ] && { echo "warning: blocked by a test"; exit 1; }; exit 0'
+ou upgrade 25.12.6
+want_rc 1 'pre-upgrade hook failure'
+eq "$(cat "$(cfg phase)")" idle 'phase stays idle'
+hasnt "$MOCK_DIR/owut.log" 'install --image' 'nothing is flashed'
+[ ! -e "$(cfg target-version)" ] || fail 'target version must not be written'
+
+upgrade_setup
+ou upgrade 1.2x
+want_rc 2 'invalid version'
+ou upgrade
+want_rc 2 'missing version'
+rm -f "$(cfg packages)"
+ou upgrade 25.12.6
+want_rc 1 'upgrade without a profile'
+profile_ready
+mkdir -p "$root/var/run/openwrt-upgrade.lock"
+printf '%s\n' "$$" > "$root/var/run/openwrt-upgrade.lock/pid"
+ou upgrade 25.12.6
+want_rc 75 'busy lock'
+rm -rf "$root/var/run/openwrt-upgrade.lock"
+ou check 25.12.6
+want_rc 0 'check'
+has "$MOCK_DIR/owut.log" 'check --clean-slate' 'owut check'
+pass 'upgrade'
+
+# ---------- first boot ----------
+
+fb_setup() {
+	new_root
+	profile_ready
+	printf 'prepared\n' > "$(cfg phase)"
+	printf '25.12.6\n' > "$(cfg target-version)"
+	printf '25.12.5\n' > "$(cfg from-release)"
+	printf '25.12.6-1\n' > "$(cfg backup-id)"
+	printf "DISTRIB_RELEASE='25.12.6'\n" > "$root/etc/openwrt_release"
+	mkhook "$root/$user_hooks" 90-fb '[ "$1" = firstboot ] || exit 0; exit "$(cat "$OU_ROOT/hook-rc")"'
+}
+
+fb_setup
+printf '0\n' > "$root/hook-rc"
+ou firstboot
+want_rc 0 'firstboot ok'
+eq "$(cat "$(cfg phase)")" staged 'phase is staged'
+fb_setup
+printf '3\n' > "$root/hook-rc"
+ou firstboot
+eq "$(cat "$(cfg phase)")" await-reboot 'hook code 3 awaits the reboot'
+fb_setup
+printf '1\n' > "$root/hook-rc"
+ou firstboot
+eq "$(cat "$(cfg phase)")" failed 'hook code 1 fails the phase'
+has "$(cfg warnings)" 'fb failed' 'failure warning'
+ou restore
+want_rc 4 'restore is blocked while failed'
+printf '0\n' > "$root/hook-rc"
+ou resume
+want_rc 0 resume
+eq "$(cat "$(cfg phase)")" staged 'resume stages again'
+ou restore
+want_rc 4 'restore waits for the pending first boot hooks'
+ou firstboot
+[ ! -e "$(cfg firstboot-pending)" ] || fail 'pending marker is cleared'
+ou restore
+want_rc 0 'restore after resume'
+eq "$(cat "$(cfg phase)")" idle 'idle after restore'
+ou resume
+want_rc 4 'nothing to resume'
+
+fb_setup
+printf '75\n' > "$root/hook-rc"
+uci_db openwrt-upgrade.main.retry_limit 2
+ou firstboot
+eq "$(cat "$(cfg phase)")" staged 'code 75: still staged'
+eq "$(cat "$(cfg firstboot-pending)")" 1 'code 75: first retry recorded'
+ou firstboot
+eq "$(cat "$(cfg firstboot-pending)")" 2 'code 75: second retry recorded'
+ou firstboot
+eq "$(cat "$(cfg phase)")" failed 'code 75 beyond the limit fails the phase'
+fb_setup
+printf "DISTRIB_RELEASE='25.12.5'\n" > "$root/etc/openwrt_release"
+ou firstboot
+want_rc 1 'release mismatch'
+eq "$(cat "$(cfg phase)")" prepared 'phase is unchanged on a mismatch'
+pass 'first boot'
+
+# ---------- daemon ----------
+
+daemon() { rc=0; ( PATH="$sleepfail:$PATH"; sh "$core" daemon ) > "$out" 2> "$err" || rc=$?; }
+
+fb_setup
+printf 'await-reboot\n' > "$(cfg phase)"
+: > "$root/sysupgrade.tgz"
+daemon
+[ ! -e "$MOCK_DIR/rebooted" ] || fail 'no reboot while sysupgrade.tgz exists'
+eq "$(cat "$(cfg phase)")" await-reboot 'phase waits for the archive to go'
+rm -f "$root/sysupgrade.tgz"
+daemon
+[ -e "$MOCK_DIR/rebooted" ] || fail 'reboot after the archive is gone'
+eq "$(cat "$(cfg phase)")" waiting-disk 'phase after the reboot request'
+
+fb_setup
+printf "DISTRIB_RELEASE='25.12.5'\n" > "$root/etc/openwrt_release"
+daemon
+eq "$(cat "$(cfg phase)")" prepared 'a fresh prepared phase is kept'
+touch -t 202001010000 "$(cfg phase)"
+daemon
+eq "$(cat "$(cfg phase)")" idle 'an old prepared phase with an unchanged release expires'
+has "$(cfg warnings)" 'upgrade did not happen' 'expiry warning'
+
+fb_setup
+printf '0\n' > "$root/hook-rc"
+daemon
+eq "$(cat "$(cfg phase)")" staged 'daemon runs the first boot for a matching release'
+
+fb_setup
+printf 'staged\n' > "$(cfg phase)"
+printf 'alpha\n' > "$(cfg packages)"
+daemon
+eq "$(cat "$(cfg phase)")" idle 'daemon restores a staged system'
+has_line "$MOCK_DIR/apk.installed" alpha 'daemon installed the profile'
+
+fb_setup
+printf 'staged\n' > "$(cfg phase)"
+mkdir -p "$root/var/run/openwrt-upgrade.lock"
+printf '%s\n' "$$" > "$root/var/run/openwrt-upgrade.lock/pid"
+daemon
+eq "$(cat "$(cfg phase)")" staged 'daemon skips a busy lock'
+rm -rf "$root/var/run/openwrt-upgrade.lock"
+
+new_root
+printf '#!/bin/sh\nprintf "docker\\nhtop\\n"\n' > "$root/usr/libexec/openwrt-upgrade/detect"
+daemon
+eq "$(cat "$(cfg packages)")" "$(printf 'docker\nhtop')" 'daemon initializes a missing profile'
+printf 'block-mount\nnew-package\n' > "$root/etc/apk/world"
+daemon
+has_line "$(cfg packages)" new-package 'autosave picks up a new package'
+uci_db openwrt-upgrade.main.autosave 0
+printf 'block-mount\nother-package\n' > "$root/etc/apk/world"
+daemon
+no_line "$(cfg packages)" other-package 'autosave off writes nothing'
+pass 'daemon'
+
+# ---------- extroot-stage ----------
+
+stage="$root/usr/libexec/openwrt-upgrade/extroot-stage"
+new_root
+disk="$test_dir/stage-disk"
+overlay="$test_dir/stage-overlay"
+config="$test_dir/stage-config"
+rm -rf "$disk" "$overlay" "$config"
+mkdir -p "$disk/upper/opt/app1" "$disk/docker" "$disk/work" "$disk/upper/srv/data" "$disk/.openwrt-upgrade-backup-25.12.6/upper" "$overlay/upper/etc" "$config"
+printf 'previous backup\n' > "$disk/.openwrt-upgrade-backup-25.12.6/upper/old"
+printf 'docker image\n' > "$disk/docker/image"
+printf 'certificate\n' > "$disk/upper/opt/app1/cert"
+printf 'served\n' > "$disk/upper/srv/data/file"
+printf 'old system\n' > "$disk/upper/old-system"
+printf 'new config\n' > "$overlay/upper/etc/config-file"
+printf '25.12.6-123456\n' > "$config/backup-id"
+ln -s cert "$disk/upper/opt/app1/link"
+chmod 600 "$disk/upper/opt/app1/cert"
+sh "$stage" "$disk" "$overlay" "$config" || fail 'stage'
+eq "$(cat "$disk/upper/opt/app1/cert")" certificate '/opt is kept'
+[ -L "$disk/upper/opt/app1/link" ] || fail 'symlink is kept'
+[ -n "$(find "$disk/upper/opt/app1/cert" -perm 600 -print)" ] || fail 'mode is kept'
+eq "$(cat "$disk/docker/image")" 'docker image' 'docker data stays'
+eq "$(cat "$disk/upper/etc/config-file")" 'new config' 'new config is copied'
+eq "$(cat "$disk/.openwrt-upgrade-backup-25.12.6-123456/upper/old-system")" 'old system' 'old layer is backed up'
+eq "$(cat "$disk/.openwrt-upgrade-backup-25.12.6/upper/old")" 'previous backup' 'older backup is untouched'
+eq "$(cat "$disk/upper/etc/openwrt-upgrade/phase")" staged 'staged phase is written'
+[ ! -e "$disk/upper/srv" ] || fail '/srv is not kept by default'
+sh "$stage" "$disk" "$overlay" "$config" || fail 'stage is repeatable'
+eq "$(cat "$disk/upper/opt/app1/cert")" certificate 'repeat keeps /opt'
+
+# a configured list of directories
+uci_db openwrt-upgrade.extroot.keep '/opt /srv'
+disk2="$test_dir/stage-disk2"
+rm -rf "$disk2"
+mkdir -p "$disk2/upper/opt" "$disk2/upper/srv/data" "$disk2/work"
+printf 'served\n' > "$disk2/upper/srv/data/file"
+printf '25.12.6-2\n' > "$config/backup-id"
+sh "$stage" "$disk2" "$overlay" "$config" || fail 'stage with a keep list'
+eq "$(cat "$disk2/upper/srv/data/file")" served '/srv is kept when configured'
+# invalid list
+uci_db openwrt-upgrade.extroot.keep '/opt ../etc'
+disk3="$test_dir/stage-disk3"
+rm -rf "$disk3"
+mkdir -p "$disk3/upper" "$disk3/work"
+if sh "$stage" "$disk3" "$overlay" "$config" 2> /dev/null; then fail 'a keep path with .. must be refused'; fi
+uci_db openwrt-upgrade.extroot.keep '/opt'
+# collision
+collision="$test_dir/stage-collision"
+rm -rf "$collision"
+mkdir -p "$collision/upper/opt" "$collision/work" "$overlay/upper/opt"
+printf 'old\n' > "$collision/upper/opt/file"
+printf 'new\n' > "$overlay/upper/opt/file"
+printf '25.12.6-3\n' > "$config/backup-id"
+if sh "$stage" "$collision" "$overlay" "$config" 2> /dev/null; then fail 'a collision with /opt must be refused'; fi
+eq "$(cat "$collision/.openwrt-upgrade-backup-25.12.6-3/upper/opt/file")" old 'the old /opt stays in the backup on a collision'
+eq "$(cat "$collision/upper/opt/file")" new 'the new /opt is not overwritten'
+pass 'extroot-stage'
+
+printf 'All tests passed.\n'

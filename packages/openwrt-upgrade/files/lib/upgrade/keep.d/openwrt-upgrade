@@ -1,0 +1,8 @@
+/usr/sbin/openwrt-upgrade
+/usr/libexec/openwrt-upgrade/
+/usr/share/openwrt-upgrade/
+/etc/init.d/openwrt-upgrade
+/etc/rc.d/S98openwrt-upgrade
+/etc/openwrt-upgrade/
+/etc/config/openwrt-upgrade
+/lib/upgrade/keep.d/openwrt-upgrade

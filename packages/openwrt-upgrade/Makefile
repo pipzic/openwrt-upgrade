@@ -1,0 +1,85 @@
+#
+# openwrt-upgrade -- upgrade OpenWrt by a full image flash and restore the extra
+# packages afterwards. Shell only, so the package is architecture independent.
+#
+# #!TODO: add PKG_LICENSE and PKG_LICENSE_FILES once the repository has a license.
+#
+
+include $(TOPDIR)/rules.mk
+
+PKG_NAME:=openwrt-upgrade
+# build.sh (M5) substitutes these two values from versions.env.
+PKG_VERSION:=0.1.0
+PKG_RELEASE:=1
+
+PKG_MAINTAINER:=openwrt-upgrade contributors
+
+include $(INCLUDE_DIR)/package.mk
+
+define Package/openwrt-upgrade
+  SECTION:=utils
+  CATEGORY:=Utilities
+  TITLE:=Image-based upgrade with package restore
+  PKGARCH:=all
+  DEPENDS:=+owut
+endef
+
+define Package/openwrt-upgrade/description
+  Upgrades the router with a stock image plus a few packages chosen to be baked in,
+  then restores the other packages from the repositories. Components save and restore
+  their state through hooks; extroot, third-party feeds and Docker are built in.
+endef
+
+define Package/openwrt-upgrade/conffiles
+/etc/config/openwrt-upgrade
+endef
+
+define Build/Prepare
+	mkdir -p $(PKG_BUILD_DIR)
+endef
+
+define Build/Configure
+endef
+
+define Build/Compile
+endef
+
+define Package/openwrt-upgrade/install
+	$(INSTALL_DIR) $(1)/usr/sbin $(1)/etc/init.d $(1)/etc/config $(1)/etc/openwrt-upgrade/hooks.d
+	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d $(1)/usr/libexec/openwrt-upgrade $(1)/usr/share/openwrt-upgrade/hooks.d
+	$(INSTALL_BIN) ./files/usr/sbin/openwrt-upgrade $(1)/usr/sbin/openwrt-upgrade
+	$(INSTALL_BIN) ./files/etc/init.d/openwrt-upgrade $(1)/etc/init.d/openwrt-upgrade
+	$(INSTALL_CONF) ./files/etc/config/openwrt-upgrade $(1)/etc/config/openwrt-upgrade
+	$(INSTALL_DATA) ./files/etc/openwrt-upgrade/hooks.d/.keep $(1)/etc/openwrt-upgrade/hooks.d/.keep
+	$(INSTALL_DATA) ./files/lib/upgrade/keep.d/openwrt-upgrade $(1)/lib/upgrade/keep.d/openwrt-upgrade
+	$(INSTALL_BIN) ./files/usr/libexec/openwrt-upgrade/* $(1)/usr/libexec/openwrt-upgrade/
+	$(INSTALL_BIN) ./files/usr/share/openwrt-upgrade/hooks.d/* $(1)/usr/share/openwrt-upgrade/hooks.d/
+endef
+
+# A running upgrade is never restarted from here: when the restore itself installs this
+# package, the lock exists and the daemon is only started, not restarted.
+define Package/openwrt-upgrade/postinst
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] && exit 0
+# Enable on the first install only; an upgrade keeps a service the user has disabled.
+[ -e /etc/rc.d/S98openwrt-upgrade ] || [ -e /etc/openwrt-upgrade/phase ] || /etc/init.d/openwrt-upgrade enable
+if [ -d /var/run/openwrt-upgrade.lock ]; then
+	/etc/init.d/openwrt-upgrade start
+else
+	/etc/init.d/openwrt-upgrade restart
+fi
+exit 0
+endef
+
+# Stop and disable on removal. While a restore installs or removes packages, the lock exists and
+# the daemon is left alone.
+define Package/openwrt-upgrade/prerm
+#!/bin/sh
+[ -z "$${IPKG_INSTROOT}" ] || exit 0
+[ ! -d /var/run/openwrt-upgrade.lock ] || exit 0
+/etc/init.d/openwrt-upgrade stop
+/etc/init.d/openwrt-upgrade disable
+exit 0
+endef
+
+$(eval $(call BuildPackage,openwrt-upgrade))

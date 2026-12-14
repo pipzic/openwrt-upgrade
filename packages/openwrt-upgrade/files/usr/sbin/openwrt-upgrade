@@ -1,0 +1,801 @@
+#!/bin/sh
+# shellcheck disable=SC3043  # local is supported by BusyBox ash and dash
+# openwrt-upgrade: upgrade OpenWrt by a full image flash and restore the extra packages afterwards.
+# Components keep their own state through hooks (see /usr/share/openwrt-upgrade/hooks.d).
+#
+# Exit codes: 0 ok, 1 failure, 2 invalid input, 3 does not fit (M3), 4 wrong phase, 75 busy or try later.
+
+set -eu
+
+ROOT=${OU_ROOT:-}
+CONFIG=$ROOT/etc/openwrt-upgrade
+LIBEXEC=$ROOT/usr/libexec/openwrt-upgrade
+HOOKS_BUILTIN=$ROOT/usr/share/openwrt-upgrade/hooks.d
+HOOKS_USER=$CONFIG/hooks.d
+STATE=$CONFIG/state
+WORLD=$ROOT/etc/apk/world
+DISTFEEDS=$ROOT/etc/apk/repositories.d/distfeeds.list
+PROFILE=$CONFIG/packages
+PREVIOUS=$CONFIG/world
+PHASE=$CONFIG/phase
+TARGET_FILE=$CONFIG/target-version
+FROM_FILE=$CONFIG/from-release
+BACKUP_FILE=$CONFIG/backup-id
+LOG=$CONFIG/upgrade.log
+WARNINGS=$CONFIG/warnings
+RESULT=$CONFIG/result
+PENDING=$CONFIG/firstboot-pending
+RESTORE_RETRIES=$CONFIG/restore-retries
+LOCKDIR=$ROOT/var/run/openwrt-upgrade.lock
+# Path of the init script inside the image; it is a path on the router, not under OU_ROOT.
+INIT_SCRIPT=/usr/libexec/openwrt-upgrade/firstboot
+
+# Set by run_hooks: the hook that stopped the run.
+HOOK_FAILED=
+# When set, the stdout of image-packages hooks is appended to this file.
+COLLECT_FILE=
+# Set by cmd_upgrade: the downloaded image, removed on failure exits.
+IMAGE_FILE=
+# Used by the restore wait logging.
+WAIT_LOG=
+REAL_LOG=
+
+# ---------- helpers ----------
+
+die() {
+	local code="$1"
+	shift
+	printf 'openwrt-upgrade: %s\n' "$*" >&2
+	exit "$code"
+}
+
+syslog() { logger -t openwrt-upgrade "$*" 2>/dev/null || :; }
+
+log() {
+	mkdir -p "$CONFIG"
+	printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG"
+	syslog "$*"
+}
+
+warn() {
+	log "warning: $*"
+	printf '%s\n' "$*" >> "$WARNINGS"
+}
+
+# setting <option> <default>: value of an option in the main section.
+setting() {
+	local value
+	value=$(uci -q get "openwrt-upgrade.main.$1" 2>/dev/null) || value=
+	printf '%s' "${value:-$2}"
+}
+
+num_setting() {
+	local value
+	value=$(setting "$1" "$2")
+	case $value in '' | *[!0-9]*) value=$2 ;; esac
+	printf '%s' "$value"
+}
+
+write_file() {
+	mkdir -p "${1%/*}"
+	printf '%s\n' "$2" > "$1.new"
+	mv "$1.new" "$1"
+}
+
+phase() { if [ -s "$PHASE" ]; then cat "$PHASE"; else printf 'idle\n'; fi; }
+set_phase() { write_file "$PHASE" "$1"; }
+
+# counter_next <file>: increments the number kept in the file and prints it.
+counter_next() {
+	local n
+	n=$(cat "$1" 2>/dev/null || :)
+	case $n in '' | *[!0-9]*) n=0 ;; esac
+	n=$((n + 1))
+	write_file "$1" "$n"
+	printf '%s\n' "$n"
+}
+
+valid_package() {
+	case $1 in '' | [!A-Za-z0-9]* | *[!A-Za-z0-9+_.-]*) return 1 ;; esac
+	return 0
+}
+
+valid_version() {
+	case $1 in '' | *[!0-9.]*) return 1 ;; esac
+	return 0
+}
+
+current_release() {
+	sed -n "s/^DISTRIB_RELEASE='\([^']*\)'$/\1/p" "$ROOT/etc/openwrt_release" 2>/dev/null || :
+}
+
+normalize_world() {
+	sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' -e 's/[<>=~].*$//' "$WORLD" | LC_ALL=C sort -u
+}
+
+# ---------- lock ----------
+# One operation at a time. The lock is a directory holding the pid of its owner; a lock
+# whose owner is gone is taken over.
+#!NOTE: a crash between mkdir and the pid write leaves a lock without a pid; it counts as busy
+# until the next boot, because /var/run is in RAM.
+
+lock_release() { rm -rf "$LOCKDIR"; }
+
+lock_try() {
+	local pid
+	mkdir -p "${LOCKDIR%/*}"
+	if ! mkdir "$LOCKDIR" 2>/dev/null; then
+		pid=$(cat "$LOCKDIR/pid" 2>/dev/null || :)
+		if [ -z "$pid" ] || kill -0 "$pid" 2>/dev/null; then return 1; fi
+		rm -rf "$LOCKDIR"
+		mkdir "$LOCKDIR" 2>/dev/null || return 1
+	fi
+	printf '%s\n' "$$" > "$LOCKDIR/pid"
+	return 0
+}
+
+lock_acquire() {
+	lock_try || die 75 'another operation is running'
+	trap lock_release EXIT
+	trap 'exit 1' HUP INT TERM
+}
+
+# ---------- hooks ----------
+
+hook_names() {
+	local dir file name
+	for dir in "$HOOKS_BUILTIN" "$HOOKS_USER"; do
+		for file in "$dir"/*; do
+			[ -f "$file" ] || continue
+			name=${file##*/}
+			case $name in
+				*[!A-Za-z0-9._-]*) continue ;;
+				[0-9][0-9]-?*) printf '%s\n' "$name" ;;
+			esac
+		done
+	done | LC_ALL=C sort -u
+}
+
+hook_source() { if [ -f "$HOOKS_USER/$1" ]; then printf 'user\n'; else printf 'builtin\n'; fi; }
+
+hook_path() { if [ -f "$HOOKS_USER/$1" ]; then printf '%s\n' "$HOOKS_USER/$1"; else printf '%s\n' "$HOOKS_BUILTIN/$1"; fi; }
+
+hook_disabled() {
+	local short="${1#??-}" item
+	for item in $(uci -q get openwrt-upgrade.main.disabled_hook 2>/dev/null || :); do
+		[ "$item" != "$short" ] || return 0
+	done
+	return 1
+}
+
+# hook_log <name> <file>: copies the output of a hook into the log; "warning:" lines also
+# go to the warnings file.
+hook_log() {
+	local line text
+	while IFS= read -r line || [ -n "$line" ]; do
+		[ -n "$line" ] || continue
+		log "[$1] $line"
+		case $line in
+			warning:*)
+				text=${line#warning:}
+				printf '[%s] %s\n' "$1" "${text# }" >> "$WARNINGS"
+				;;
+		esac
+	done < "$2"
+}
+
+# hook_call <name> <event>: runs one hook with a time limit and returns its exit code.
+hook_call() {
+	local name="$1" event="$2" file state tmp max_secs pid wd rc=0
+	file=$(hook_path "$name")
+	state=$STATE/${name#??-}
+	mkdir -p "$state"
+	[ -n "${FROM_RELEASE-}" ] || FROM_RELEASE=$(cat "$FROM_FILE" 2>/dev/null || :)
+	[ -n "${TO_RELEASE-}" ] || TO_RELEASE=$(cat "$TARGET_FILE" 2>/dev/null || :)
+	[ -n "${BACKUP_ID-}" ] || BACKUP_ID=$(cat "$BACKUP_FILE" 2>/dev/null || :)
+	max_secs=$(num_setting hook_timeout 600)
+	tmp=$(mktemp -d "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	OU_EVENT=$event OU_STATE_DIR=$state OU_FROM_RELEASE=$FROM_RELEASE OU_TO_RELEASE=$TO_RELEASE \
+		OU_BACKUP_ID=$BACKUP_ID OU_ROOT=$ROOT sh "$file" "$event" > "$tmp/out" 2> "$tmp/err" &
+	pid=$!
+	# Watchdog: a plain kill of the hook, as the timeout applet is not used.
+	(
+		end=$(($(date +%s) + max_secs))
+		while kill -0 "$pid" 2>/dev/null; do
+			if [ "$(date +%s)" -ge "$end" ]; then
+				: > "$tmp/expired"
+				kill "$pid" 2>/dev/null || :
+				exit 0
+			fi
+			sleep 1 || :
+		done
+	) &
+	wd=$!
+	{ wait "$pid"; } 2> /dev/null || rc=$?
+	kill "$wd" 2>/dev/null || :
+	wait "$wd" 2>/dev/null || :
+	hook_log "${name#??-}" "$tmp/err"
+	if [ "$event" = image-packages ] && [ -n "$COLLECT_FILE" ]; then
+		cat "$tmp/out" >> "$COLLECT_FILE"
+	else
+		hook_log "${name#??-}" "$tmp/out"
+	fi
+	if [ -e "$tmp/expired" ]; then
+		log "[${name#??-}] timed out after $max_secs seconds"
+		rc=1
+	fi
+	rm -rf "$tmp"
+	[ "$rc" = 0 ] || log "[${name#??-}] $event finished with exit code $rc"
+	return "$rc"
+}
+
+# run_hooks <event> [soft|all]: runs the enabled hooks in lexical order and returns the code
+# that stopped the run. Default: stops at the first non-zero code. soft: code 1 is only a
+# warning. all: codes 1 and 75 do not stop the run; 75 is returned at the end.
+run_hooks() {
+	local event="$1" mode="${2-}" name rc later=0
+	HOOK_FAILED=
+	for name in $(hook_names); do
+		if hook_disabled "$name"; then continue; fi
+		rc=0
+		hook_call "$name" "$event" || rc=$?
+		case "$event:$rc" in
+			*:0 | *:1 | firstboot:3 | firstboot:75 | pre-restore:75 | post-restore:75) ;;
+			*) rc=1 ;;
+		esac
+		case $rc in
+			0) ;;
+			1)
+				if [ -n "$mode" ]; then
+					warn "hook ${name#??-} failed during $event"
+				else
+					HOOK_FAILED=${name#??-}
+					return 1
+				fi
+				;;
+			75)
+				HOOK_FAILED=${name#??-}
+				if [ "$mode" = all ]; then later=75; else return 75; fi
+				;;
+			*)
+				HOOK_FAILED=${name#??-}
+				return "$rc"
+				;;
+		esac
+	done
+	return "$later"
+}
+
+# ---------- package profile ----------
+
+profile_update() {
+	local new_world new_profile
+	[ -r "$WORLD" ] || die 1 'package selection is unavailable'
+	[ -r "$PROFILE" ] || die 1 'package profile is unavailable'
+	[ -r "$PREVIOUS" ] || die 1 'previous package selection is unavailable'
+	# The comparison happens in RAM: when nothing changed, the flash is not touched at all.
+	new_world=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	normalize_world > "$new_world"
+	[ -s "$new_world" ] || { rm -f "$new_world"; die 1 'package selection is empty'; }
+	if cmp -s "$new_world" "$PREVIOUS"; then
+		rm -f "$new_world"
+		return 0
+	fi
+	new_profile=$(mktemp "$CONFIG/.packages.XXXXXX")
+	awk 'FILENAME == ARGV[1] { old[$0] = 1; next }
+		FILENAME == ARGV[2] { now[$0] = 1; next }
+		FILENAME == ARGV[3] { if (!($0 in old) || ($0 in now)) print }
+		END { for (item in now) if (!(item in old)) print item }' \
+		"$PREVIOUS" "$new_world" "$PROFILE" | LC_ALL=C sort -u > "$new_profile"
+	mv "$new_profile" "$PROFILE"
+	cp "$new_world" "$CONFIG/.world.new"
+	mv "$CONFIG/.world.new" "$PREVIOUS"
+	rm -f "$new_world"
+}
+
+# is_official <package>: true when an official repository (distfeeds.list) offers the package.
+is_official() {
+	[ -r "$DISTFEEDS" ] || return 1
+	apk policy "$1" 2>/dev/null | awk '
+		NR == FNR { if ($0 !~ /^[ \t]*(#|$)/) feed[$0] = 1; next }
+		{ sub(/^[ \t]+/, ""); sub(/[ \t]+$/, ""); if ($0 in feed) found = 1 }
+		END { exit !found }' "$DISTFEEDS" -
+}
+
+# image_packages: prints the package set to bake into the image, sorted. Fails when a hook fails.
+image_packages() {
+	local out rc=0
+	out=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	COLLECT_FILE=$out
+	run_hooks image-packages || rc=$?
+	COLLECT_FILE=
+	if [ "$rc" != 0 ]; then
+		rm -f "$out"
+		return 1
+	fi
+	{
+		uci -q get openwrt-upgrade.main.image_package 2>/dev/null || :
+		cat "$out"
+	} | tr -s ' \t' '\n' | awk '/^[A-Za-z0-9][A-Za-z0-9+_.-]*$/' | LC_ALL=C sort -u
+	rm -f "$out"
+}
+
+# ---------- M3 stubs ----------
+
+#!TODO: M3: estimate the image size from the package set before the download.
+size_estimate() { return 0; }
+
+#!TODO: M3: compare the exact image size with the free flash space.
+size_check_image() { return 0; }
+
+# ---------- commands ----------
+
+cmd_status() {
+	printf 'phase=%s\n' "$(phase)"
+	printf 'release=%s\n' "$(current_release)"
+	printf 'packages=%s\n' "$(if [ -f "$PROFILE" ]; then wc -l < "$PROFILE" | tr -d ' '; else printf 0; fi)"
+	printf 'autosave=%s\n' "$(setting autosave 1)"
+	printf 'target_version=%s\n' "$(cat "$TARGET_FILE" 2>/dev/null || :)"
+	printf 'from_release=%s\n' "$(cat "$FROM_FILE" 2>/dev/null || :)"
+	printf 'backup_id=%s\n' "$(cat "$BACKUP_FILE" 2>/dev/null || :)"
+	printf 'result=%s\n' "$(cat "$RESULT" 2>/dev/null || :)"
+	printf 'warnings=%s\n' "$(if [ -f "$WARNINGS" ]; then wc -l < "$WARNINGS" | tr -d ' '; else printf 0; fi)"
+}
+
+cmd_packages() {
+	[ -r "$PROFILE" ] || die 1 'package profile is unavailable'
+	cat "$PROFILE"
+}
+
+profile_edit() {
+	local tmp
+	[ -f "$PROFILE" ] || die 1 'package profile does not exist yet'
+	tmp=$(mktemp "$CONFIG/.packages.XXXXXX")
+	case $1 in
+		add) { cat "$PROFILE"; printf '%s\n' "$2"; } | LC_ALL=C sort -u > "$tmp" ;;
+		remove) grep -vx -- "$2" "$PROFILE" > "$tmp" || : ;;
+	esac
+	mv "$tmp" "$PROFILE"
+}
+
+cmd_add() {
+	[ $# = 1 ] || die 2 'usage: openwrt-upgrade add <package>'
+	valid_package "$1" || die 2 'invalid package name'
+	lock_acquire
+	profile_edit add "$1"
+}
+
+cmd_remove() {
+	[ $# = 1 ] || die 2 'usage: openwrt-upgrade remove <package>'
+	valid_package "$1" || die 2 'invalid package name'
+	lock_acquire
+	profile_edit remove "$1"
+}
+
+cmd_image() {
+	local action="${1-}" pkg="${2-}"
+	[ $# = 2 ] || die 2 'usage: openwrt-upgrade image add|remove <package>'
+	valid_package "$pkg" || die 2 'invalid package name'
+	case $action in
+		add)
+			# The image server knows official repositories only.
+			is_official "$pkg" || die 2 "not_official: $pkg is not available from an official repository"
+			if ! uci -q get openwrt-upgrade.main.image_package 2>/dev/null | tr ' ' '\n' | grep -qx -- "$pkg"; then
+				uci add_list "openwrt-upgrade.main.image_package=$pkg"
+				uci commit openwrt-upgrade
+			fi
+			;;
+		remove)
+			uci -q del_list "openwrt-upgrade.main.image_package=$pkg" || :
+			uci commit openwrt-upgrade
+			;;
+		*) die 2 'usage: openwrt-upgrade image add|remove <package>' ;;
+	esac
+}
+
+cmd_analyze() {
+	local image tmp
+	image=$(image_packages) || die 1 'cannot collect the image packages'
+	tmp=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	printf '%s\n' "$image" > "$tmp"
+	{ cat "$PROFILE" 2>/dev/null || :; } | awk -v image="$tmp" '
+		BEGIN { while ((getline p < image) > 0) if (p != "") baked[p] = 1 }
+		NF { seen[$0] = 1; printf "%s\t%s\tunknown\n", $0, ($0 in baked) ? "baked" : "restore" }
+		END { for (p in baked) if (!(p in seen)) printf "%s\tbaked\tunknown\n", p }' | LC_ALL=C sort
+	rm -f "$tmp"
+	printf 'image_size=unknown\n'
+}
+
+cmd_hooks() {
+	local name state
+	for name in $(hook_names); do
+		if hook_disabled "$name"; then state=disabled; else state=enabled; fi
+		printf '%s\t%s\t%s\n' "${name#??-}" "$(hook_source "$name")" "$state"
+	done
+}
+
+cmd_log() {
+	local lines="${1:-50}"
+	case $lines in '' | *[!0-9]*) die 2 'invalid number of lines' ;; esac
+	[ -f "$LOG" ] || return 0
+	tail -n "$lines" "$LOG"
+}
+
+cmd_save() {
+	[ "$(phase)" = idle ] || die 4 'cannot update the profile during an upgrade'
+	lock_acquire
+	profile_update
+}
+
+# init: first profile from the firmware profile of the model (needs the network).
+cmd_init() {
+	local tmp
+	lock_acquire
+	[ ! -f "$PROFILE" ] || return 0
+	[ -r "$WORLD" ] || die 1 'package selection is unavailable'
+	mkdir -p "$CONFIG"
+	# Detect in RAM first: a failing detect (for example offline) must not touch the flash.
+	tmp=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	if ! sh "$LIBEXEC/detect" > "$tmp"; then
+		rm -f "$tmp"
+		die 1 'firmware profile could not be detected'
+	fi
+	LC_ALL=C sort -u "$tmp" > "$CONFIG/.packages.new"
+	mv "$CONFIG/.packages.new" "$PROFILE"
+	normalize_world > "$tmp"
+	cp "$tmp" "$CONFIG/.world.new"
+	mv "$CONFIG/.world.new" "$PREVIOUS"
+	rm -f "$tmp"
+}
+
+cmd_check() {
+	local version="${1-}" image
+	[ -z "$version" ] || valid_version "$version" || die 2 'invalid target version'
+	image=$(image_packages) || die 1 'cannot collect the image packages'
+	set -- --clean-slate --init-script "$INIT_SCRIPT"
+	[ -z "$image" ] || set -- "$@" --add "$(printf '%s' "$image" | tr '\n' ' ' | sed 's/ $//')"
+	[ -z "$version" ] || set -- "$@" --version-to "$version"
+	owut check "$@"
+	printf 'image_size=unknown\n'
+}
+
+cmd_upgrade() {
+	local version current backup_id image image_file
+	[ $# = 1 ] || die 2 'usage: openwrt-upgrade upgrade <version>'
+	version=$1
+	valid_version "$version" || die 2 'invalid target version'
+	lock_acquire
+	[ "$(phase)" = idle ] || die 4 'another upgrade is pending'
+	[ -f "$PROFILE" ] || die 1 'package profile does not exist yet'
+	mkdir -p "$CONFIG"
+	: > "$LOG"
+	rm -f "$WARNINGS" "$RESULT" "$PENDING" "$RESTORE_RETRIES"
+	current=$(current_release)
+	backup_id="$version-$(date +%s)"
+	image=$(image_packages) || die 1 'cannot collect the image packages'
+	size_estimate
+	set -- --clean-slate --init-script "$INIT_SCRIPT"
+	[ -z "$image" ] || set -- "$@" --add "$(printf '%s' "$image" | tr '\n' ' ' | sed 's/ $//')"
+	if [ "$version" = "$current" ]; then set -- "$@" --force; fi
+	image_file=${OU_IMAGE:-/tmp/openwrt-upgrade-firmware.bin}
+	rm -f "$image_file"
+	# The image lives in RAM: remove it on every failure exit; success keeps it for the flash.
+	IMAGE_FILE=$image_file
+	trap 'rm -f "$IMAGE_FILE"; lock_release' EXIT
+	owut download --version-to "$version" --image "$image_file" "$@" || die 1 'firmware download failed'
+	[ -s "$image_file" ] || die 1 'firmware was not produced'
+	size_check_image
+	profile_update
+	FROM_RELEASE=$current
+	TO_RELEASE=$version
+	BACKUP_ID=$backup_id
+	if ! run_hooks pre-upgrade; then
+		log "upgrade refused: hook ${HOOK_FAILED:-unknown} failed during pre-upgrade"
+		die 1 "hook ${HOOK_FAILED:-unknown} refused the upgrade; nothing was flashed"
+	fi
+	write_file "$TARGET_FILE" "$version"
+	write_file "$FROM_FILE" "$current"
+	write_file "$BACKUP_FILE" "$backup_id"
+	set_phase prepared
+	log "upgrade $current -> $version prepared"
+	if ! owut install --image "$image_file"; then
+		set_phase idle
+		die 1 'firmware installation failed'
+	fi
+	trap lock_release EXIT
+}
+
+# firstboot: runs after the flash (from the owut init script, and again from the daemon).
+cmd_firstboot() {
+	local ph target backup n rc=0
+	lock_acquire
+	ph=$(phase)
+	case $ph in
+		prepared) ;;
+		staged) [ -e "$PENDING" ] || return 0 ;;
+		*) return 0 ;;
+	esac
+	target=$(cat "$TARGET_FILE" 2>/dev/null || :)
+	[ -n "$target" ] && [ "$(current_release)" = "$target" ] || die 1 'the release does not match the target version'
+	backup=$(cat "$BACKUP_FILE" 2>/dev/null || :)
+	case $backup in '' | *[!0-9.-]*) die 1 'invalid backup identifier' ;; esac
+	[ "$ph" = staged ] || set_phase staged
+	run_hooks firstboot || rc=$?
+	case $rc in
+		0)
+			rm -f "$PENDING"
+			log 'first boot hooks finished'
+			;;
+		3)
+			rm -f "$PENDING"
+			set_phase await-reboot
+			log 'first boot hooks ask for a reboot'
+			;;
+		75)
+			n=$(counter_next "$PENDING")
+			if [ "$n" -gt "$(num_setting retry_limit 10)" ]; then
+				rm -f "$PENDING"
+				set_phase failed
+				warn "first boot hook $HOOK_FAILED did not finish after $n attempts"
+			else
+				log "first boot hook $HOOK_FAILED asks to try again later ($n)"
+			fi
+			;;
+		*)
+			rm -f "$PENDING"
+			set_phase failed
+			warn "first boot hook $HOOK_FAILED failed; run openwrt-upgrade resume after fixing it"
+			;;
+	esac
+}
+
+cmd_resume() {
+	lock_acquire
+	[ "$(phase)" = failed ] || die 4 'nothing to resume'
+	write_file "$PENDING" 0
+	set_phase staged
+	log 'resumed: first boot hooks will run again'
+}
+
+# apk_update: 0 ok; 75 an official repository is unavailable. Third-party failures are warnings.
+apk_update() {
+	local out rc=0 apk_rc=0 seen=0 tmp bases line kind
+	out=$(apk update 2>&1) || apk_rc=$?
+	tmp=$(mktemp -d "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	: > "$tmp/bases"
+	if [ -r "$DISTFEEDS" ]; then
+		sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' -e 's#/[^/]*$##' "$DISTFEEDS" > "$tmp/bases"
+	fi
+	bases=$tmp/bases
+	printf '%s\n' "$out" | awk -v bases="$bases" '
+		BEGIN { while ((getline b < bases) > 0) if (b != "") base[++n] = b }
+		/(UNTRUSTED|ERROR:|unreachable|unavailable|temporary error|[Ff]ailed)/ && /https?:/ {
+			official = 0
+			for (i = 1; i <= n; i++) if (index($0, base[i])) official = 1
+			print (official ? "official" : "third-party") "\t" $0
+		}' > "$tmp/failures"
+	while IFS="	" read -r kind line || [ -n "$kind" ]; do
+		seen=1
+		if [ "$kind" = official ]; then
+			log "official repository problem: $line"
+			rc=75
+		else
+			warn "third-party repository problem: $line"
+		fi
+	done < "$tmp/failures"
+	rm -rf "$tmp"
+	# A failed apk update without any recognised failure line is treated as an official failure.
+	[ "$apk_rc" = 0 ] || [ "$seen" = 1 ] || rc=75
+	return "$rc"
+}
+
+# install_missing: installs the profile packages one by one; a failure is a warning only.
+install_missing() {
+	local list pkg sim msg
+	list=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	{ grep -vx openwrt-upgrade "$PROFILE" || :; grep -x openwrt-upgrade "$PROFILE" || :; } > "$list"
+	while IFS= read -r pkg || [ -n "$pkg" ]; do
+		[ -n "$pkg" ] || continue
+		if ! valid_package "$pkg"; then
+			warn 'skipped an invalid package name in the profile'
+			continue
+		fi
+		if apk info -e "$pkg" > /dev/null 2>&1; then continue; fi
+		if ! sim=$(apk add --simulate "$pkg" 2>&1); then
+			warn "cannot install $pkg: $(printf '%s\n' "$sim" | tail -n 1)"
+			continue
+		fi
+		# Base packages are upgraded only by flashing.
+		if printf '%s\n' "$sim" | grep -Eq '(^|[[:space:]])Upgrading[[:space:]]'; then
+			warn "skipped $pkg: it would upgrade installed packages"
+			continue
+		fi
+		if ! msg=$(apk add "$pkg" 2>&1); then
+			warn "cannot install $pkg: $(printf '%s\n' "$msg" | tail -n 1)"
+		fi
+	done < "$list"
+	rm -f "$list"
+}
+
+finish_restore() {
+	local tmp
+	if [ -r "$WORLD" ]; then
+		tmp=$(mktemp "$CONFIG/.world.XXXXXX")
+		normalize_world > "$tmp"
+		mv "$tmp" "$PREVIOUS"
+	fi
+	if [ -s "$WARNINGS" ]; then
+		tmp=$(mktemp "$CONFIG/.warnings.XXXXXX")
+		awk '!seen[$0]++' "$WARNINGS" > "$tmp"
+		mv "$tmp" "$WARNINGS"
+		write_file "$RESULT" warnings
+	else
+		write_file "$RESULT" ok
+	fi
+	rm -f "$RESTORE_RETRIES"
+	set_phase idle
+}
+
+# Waiting is logged in RAM first; a wait that repeats the previous one is dropped, so a long
+# wait does not write the flash every minute.
+wait_begin() {
+	WAIT_LOG=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	REAL_LOG=$LOG
+	LOG=$WAIT_LOG
+}
+
+wait_flush() {
+	[ -n "$WAIT_LOG" ] || return 0
+	LOG=$REAL_LOG
+	cat "$WAIT_LOG" >> "$LOG"
+	rm -f "$WAIT_LOG"
+	WAIT_LOG=
+}
+
+wait_exit() {
+	local last="$ROOT/var/run/openwrt-upgrade.wait" sig
+	sig=$(sed 's/^[0-9-]* [0-9:]* //' "$WAIT_LOG")
+	if [ "$sig" = "$(cat "$last" 2>/dev/null || :)" ]; then
+		rm -f "$WAIT_LOG"
+		WAIT_LOG=
+	else
+		mkdir -p "${last%/*}"
+		printf '%s\n' "$sig" > "$last"
+		wait_flush
+	fi
+	exit 75
+}
+
+cmd_restore() {
+	local rc=0 n
+	lock_acquire
+	[ "$(phase)" = staged ] || die 4 'no package restoration is pending'
+	[ ! -e "$PENDING" ] || die 4 'first boot hooks are still pending'
+	[ -f "$PROFILE" ] || die 1 'package profile is unavailable'
+	wait_begin
+	run_hooks pre-restore soft || rc=$?
+	if [ "$rc" = 75 ]; then
+		log "restore waits: hook $HOOK_FAILED asks to try again later"
+		wait_exit
+	fi
+	apk_update || rc=$?
+	if [ "$rc" != 0 ]; then
+		log 'restore waits: an official repository is unavailable'
+		wait_exit
+	fi
+	wait_flush
+	rm -f "$ROOT/var/run/openwrt-upgrade.wait"
+	install_missing
+	rc=0
+	run_hooks post-restore all || rc=$?
+	if [ "$rc" = 75 ]; then
+		n=$(counter_next "$RESTORE_RETRIES")
+		if [ "$n" -le "$(num_setting retry_limit 10)" ]; then
+			log "restore waits: hook $HOOK_FAILED asks to try again later ($n)"
+			exit 75
+		fi
+		warn "hook $HOOK_FAILED did not finish after $n attempts"
+	fi
+	finish_restore
+	log 'package restoration finished'
+	printf 'Package restoration completed.\n'
+}
+
+# retry: installs the profile packages that are still missing (after a failed restore).
+cmd_retry() {
+	local rc=0
+	lock_acquire
+	[ "$(phase)" = idle ] || die 4 'an upgrade is in progress'
+	[ -f "$PROFILE" ] || die 1 'package profile is unavailable'
+	apk_update || rc=$?
+	[ "$rc" = 0 ] || die 75 'an official repository is unavailable'
+	rm -f "$WARNINGS"
+	install_missing
+	if [ -s "$WARNINGS" ]; then write_file "$RESULT" warnings; else write_file "$RESULT" ok; fi
+}
+
+# ---------- daemon ----------
+
+# sub <command...>: runs a command of this script as a separate process, so it takes its own lock.
+sub() {
+	local rc=0
+	sh "$0" "$@" > /dev/null 2>&1 || rc=$?
+	if [ "$rc" != 0 ] && [ "$rc" != 75 ]; then syslog "$* failed with exit code $rc"; fi
+	return 0
+}
+
+daemon_step() {
+	local target
+	case $(phase) in
+		idle)
+			if [ ! -f "$PROFILE" ]; then
+				sub init
+			elif [ "$(setting autosave 1)" = 1 ]; then
+				sub save
+			fi
+			;;
+		prepared)
+			target=$(cat "$TARGET_FILE" 2>/dev/null || :)
+			if [ -n "$target" ] && [ "$(current_release)" = "$target" ]; then
+				sub firstboot
+			elif [ -n "$(find "$PHASE" -mmin +30 2>/dev/null)" ] \
+				&& [ "$(current_release)" = "$(cat "$FROM_FILE" 2>/dev/null || :)" ]; then
+				if lock_try; then
+					if [ "$(phase)" = prepared ]; then
+						warn 'upgrade did not happen: the release is unchanged'
+						set_phase idle
+					fi
+					lock_release
+				fi
+			fi
+			;;
+		await-reboot)
+			# The archive of the saved settings must be gone before the reboot: an early
+			# reboot unpacked it a second time.
+			if [ ! -e "$ROOT/sysupgrade.tgz" ]; then
+				set_phase waiting-disk
+				sync
+				reboot
+			fi
+			;;
+		staged)
+			if [ -e "$PENDING" ]; then sub firstboot; else sub restore; fi
+			;;
+	esac
+}
+
+cmd_daemon() {
+	while :; do
+		daemon_step
+		sleep 60
+	done
+}
+
+main() {
+	local cmd="${1-status}"
+	[ $# -eq 0 ] || shift
+	case $cmd in
+		status) cmd_status ;;
+		packages) cmd_packages ;;
+		add) cmd_add "$@" ;;
+		remove) cmd_remove "$@" ;;
+		image) cmd_image "$@" ;;
+		analyze) cmd_analyze ;;
+		hooks) cmd_hooks ;;
+		check) cmd_check "$@" ;;
+		upgrade) cmd_upgrade "$@" ;;
+		firstboot) cmd_firstboot ;;
+		resume) cmd_resume ;;
+		restore) cmd_restore ;;
+		retry) cmd_retry ;;
+		log) cmd_log "$@" ;;
+		daemon) cmd_daemon ;;
+		detect) sh "$LIBEXEC/detect" ;;
+		save) cmd_save ;;
+		init) cmd_init ;;
+		*) die 2 'usage: openwrt-upgrade {status|packages|add|remove|image|analyze|hooks|check|upgrade|firstboot|resume|restore|retry|log|detect|save|daemon}' ;;
+	esac
+}
+
+# OU_SOURCE_ONLY lets the tests load the functions without running a command.
+if [ -z "${OU_SOURCE_ONLY-}" ]; then main "$@"; fi

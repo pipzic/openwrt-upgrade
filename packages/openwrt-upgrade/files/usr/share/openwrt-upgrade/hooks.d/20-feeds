@@ -1,0 +1,78 @@
+#!/bin/sh
+# shellcheck disable=SC3043  # local is supported by BusyBox ash and dash
+# Built-in hook: third-party apk feeds. A flash drops /etc/apk/keys files that no package
+# owns and every repository list except distfeeds.list; this hook saves them before the
+# flash and puts them back afterwards, moving the release in the URLs to the new one.
+# Events: pre-upgrade, pre-restore. Other events: exit 0.
+
+set -eu
+
+ROOT=${OU_ROOT:-}
+state=${OU_STATE_DIR:?}
+event=${1-}
+
+release_now() {
+	sed -n "s/^DISTRIB_RELEASE='\([^']*\)'$/\1/p" "$ROOT/etc/openwrt_release" 2> /dev/null || :
+}
+
+# series_of <release>: 25.12.6 -> 25.12; empty when the release has no patch part.
+series_of() {
+	case $1 in
+		*.*.*) printf '%s\n' "${1%.*}" ;;
+	esac
+}
+
+# dots_escaped <text>: for use inside a sed pattern.
+dots_escaped() { printf '%s' "$1" | sed 's/\./\\./g'; }
+
+# rewrite <old release> <new release> <file>: replaces whole path segments only.
+rewrite() {
+	local old="$1" new="$2" file="$3" old_series new_series old_re
+	old_series=$(series_of "$old")
+	new_series=$(series_of "$new")
+	old_re=$(dots_escaped "$old")
+	set -- -e "s#/${old_re}/#/${new}/#g" -e "s#/${old_re}\$#/${new}#"
+	if [ -n "$old_series" ] && [ -n "$new_series" ] && [ "$old_series" != "$new_series" ]; then
+		old_re=$(dots_escaped "$old_series")
+		set -- "$@" -e "s#/${old_re}/#/${new_series}/#g" -e "s#/${old_re}\$#/${new_series}#"
+	fi
+	sed "$@" "$file"
+}
+
+case $event in
+	pre-upgrade)
+		rm -rf "$state/keys" "$state/repositories.d"
+		mkdir -p "$state/keys" "$state/repositories.d"
+		for key in "$ROOT"/etc/apk/keys/*; do
+			[ -f "$key" ] || continue
+			name=${key##*/}
+			# Keys of installed packages come back with the packages themselves.
+			if apk info --who-owns "/etc/apk/keys/$name" > /dev/null 2>&1; then continue; fi
+			cp "$key" "$state/keys/$name"
+		done
+		for list in "$ROOT"/etc/apk/repositories.d/*.list; do
+			[ -f "$list" ] || continue
+			[ "${list##*/}" != distfeeds.list ] || continue
+			cp "$list" "$state/repositories.d/${list##*/}"
+		done
+		release=${OU_FROM_RELEASE:-$(release_now)}
+		printf '%s\n' "$release" > "$state/release"
+		;;
+	pre-restore)
+		[ -s "$state/release" ] || exit 0
+		old=$(cat "$state/release")
+		new=${OU_TO_RELEASE:-$(release_now)}
+		case "$old$new" in *[!A-Za-z0-9._-]*) echo 'invalid release string' >&2; exit 1 ;; esac
+		mkdir -p "$ROOT/etc/apk/keys" "$ROOT/etc/apk/repositories.d"
+		for key in "$state"/keys/*; do
+			[ -f "$key" ] || continue
+			cp "$key" "$ROOT/etc/apk/keys/${key##*/}"
+		done
+		for list in "$state"/repositories.d/*.list; do
+			[ -f "$list" ] || continue
+			rewrite "$old" "$new" "$list" > "$ROOT/etc/apk/repositories.d/${list##*/}.new"
+			mv "$ROOT/etc/apk/repositories.d/${list##*/}.new" "$ROOT/etc/apk/repositories.d/${list##*/}"
+		done
+		;;
+esac
+exit 0

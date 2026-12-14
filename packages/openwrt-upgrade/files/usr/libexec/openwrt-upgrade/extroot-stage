@@ -1,0 +1,46 @@
+#!/bin/sh
+# Prepares the external disk for the new system: the old upper layer moves to a backup
+# directory, the new one is copied from the current overlay, and the directories from the
+# UCI list extroot.keep (default /opt) move into the new layer unchanged.
+# Usage: extroot-stage <disk mount point> <current overlay> <config directory>
+
+set -eu
+
+disk=$1
+current=$2
+config=$3
+[ -s "$config/backup-id" ] || { echo 'Backup identifier is unavailable.' >&2; exit 1; }
+backup_id=$(cat "$config/backup-id")
+case "$backup_id" in *[!0-9.-]*|'') echo 'Invalid backup identifier.' >&2; exit 1 ;; esac
+keep=$(uci -q get openwrt-upgrade.extroot.keep 2>/dev/null) || keep=/opt
+for dir in $keep; do
+	case "$dir" in /?*) ;; *) echo "Invalid directory to keep: $dir" >&2; exit 1 ;; esac
+	case "$dir" in *[!A-Za-z0-9/_.-]*|*..*) echo "Invalid directory to keep: $dir" >&2; exit 1 ;; esac
+done
+backup="$disk/.openwrt-upgrade-backup-$backup_id"
+[ -d "$current/upper" ] || { echo 'Current overlay is unavailable.' >&2; exit 1; }
+mkdir -p "$backup"
+if [ ! -d "$backup/upper" ]; then
+	[ -d "$disk/upper" ] || { echo 'Previous overlay is unavailable.' >&2; exit 1; }
+	mv "$disk/upper" "$backup/upper"
+fi
+if [ ! -d "$backup/work" ] && [ -d "$disk/work" ]; then mv "$disk/work" "$backup/work"; fi
+mkdir -p "$disk/upper" "$disk/work"
+if [ ! -e "$backup/copied" ]; then
+	cp -a "$current/upper/." "$disk/upper/"
+	touch "$backup/copied"
+fi
+for dir in $keep; do
+	rel=${dir#/}
+	rel=${rel%/}
+	if [ -d "$backup/upper/$rel" ]; then
+		[ ! -e "$disk/upper/$rel" ] || { echo "Refusing to overwrite existing $dir." >&2; exit 1; }
+		mkdir -p "$(dirname "$disk/upper/$rel")"
+		mv "$backup/upper/$rel" "$disk/upper/$rel"
+	fi
+done
+mkdir -p "$disk/upper/etc/openwrt-upgrade"
+printf 'staged\n' > "$disk/upper/etc/openwrt-upgrade/phase"
+# The remaining first boot hooks have not run yet: let the daemon run them after the reboot.
+printf '0\n' > "$disk/upper/etc/openwrt-upgrade/firstboot-pending"
+sync
