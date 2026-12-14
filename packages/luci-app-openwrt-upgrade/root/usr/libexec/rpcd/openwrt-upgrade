@@ -1,0 +1,347 @@
+#!/bin/sh
+# shellcheck disable=SC3043  # local is supported by BusyBox ash and dash
+# SPDX-License-Identifier: Apache-2.0
+#
+# rpcd backend for luci-app-openwrt-upgrade: a thin adapter over /usr/sbin/openwrt-upgrade.
+# It turns the key=value and tab separated output of the command into JSON and maps its exit
+# codes to error codes. The upgrade logic stays in the command.
+#
+#   $0 list             -> prints a JSON object describing the methods
+#   $0 call <method>    -> reads JSON arguments from stdin, prints a JSON result
+#
+# analyze, check, upgrade and retry take longer than the 20 seconds LuCI waits for an answer, so
+# they run in the background and the view polls job_status. One job runs at a time. Everything
+# lives in /var/run (RAM); nothing is written to flash.
+#
+# OU_CLI and OU_RPCD_RUN exist for the tests; rpcd never sets them.
+
+set -u
+
+CLI=${OU_CLI:-/usr/sbin/openwrt-upgrade}
+RUN=${OU_RPCD_RUN:-/var/run/openwrt-upgrade-job}
+
+# JSON string escaping in awk, without regular expressions: quote, backslash, tab and CR are
+# escaped, other control characters are dropped.
+AWK_ESC='function esc(s,   i, c, o) {
+	o = ""
+	for (i = 1; i <= length(s); i++) {
+		c = substr(s, i, 1)
+		if (c == "\\") o = o "\\\\"
+		else if (c == "\"") o = o "\\\""
+		else if (c == "\t") o = o "\\t"
+		else if (c == "\r") o = o "\\r"
+		else if (c < " ") continue
+		else o = o c
+	}
+	return o
+}'
+
+# ---------- helpers ----------
+
+# jstr <text>: the text as a JSON string.
+jstr() {
+	printf '%s' "$1" | awk "$AWK_ESC"' { s = s (NR > 1 ? "\\n" : "") esc($0) } END { printf "\"%s\"", s }'
+}
+
+# emit_error <code> <message>
+emit_error() {
+	printf '{"error":{"code":"%s","message":%s}}\n' "$1" "$(jstr "$2")"
+}
+
+# code_of <exit code of the command>
+code_of() {
+	case $1 in
+		2) printf 'invalid' ;;
+		75) printf 'busy' ;;
+		3) printf 'too_big' ;;
+		4) printf 'phase' ;;
+		*) printf 'failed' ;;
+	esac
+}
+
+valid_name() {
+	case $1 in '' | [!A-Za-z0-9]* | *[!A-Za-z0-9+_.-]*) return 1 ;; esac
+	[ "${#1}" -le 64 ]
+}
+
+valid_version() {
+	case $1 in '' | *[!0-9.]*) return 1 ;; esac
+	[ "${#1}" -le 16 ]
+}
+
+# arg <name> <json>: a field of the JSON arguments, empty when absent.
+arg() { printf '%s' "$2" | jsonfilter -e "@.$1" 2> /dev/null || :; }
+
+# run_cli <arguments>: runs the command; sets CLI_OUT. A failure is answered here (return 1).
+run_cli() {
+	local errf rc msg
+	errf=$(mktemp) || { emit_error failed 'cannot create a temporary file'; return 1; }
+	rc=0
+	CLI_OUT=$("$CLI" "$@" 2> "$errf") || rc=$?
+	if [ "$rc" != 0 ]; then
+		msg=$(sed -e 's/^openwrt-upgrade: //' "$errf" | tail -n 1)
+		rm -f "$errf"
+		emit_error "$(code_of "$rc")" "$msg"
+		return 1
+	fi
+	rm -f "$errf"
+	return 0
+}
+
+# ---------- background jobs ----------
+
+job_running() {
+	local pid
+	pid=$(cat "$RUN/lock/pid" 2> /dev/null || :)
+	[ -n "$pid" ] && kill -0 "$pid" 2> /dev/null
+}
+
+# job_start <command arguments>: takes the lock, starts the command in the background and answers
+# with the job id. A lock without a pid counts as busy.
+#!NOTE: a crash between mkdir and the pid write leaves a lock without a pid; it counts as busy
+# until the next boot, because /var/run is in RAM.
+job_start() {
+	local id dir
+	mkdir -p "$RUN" || { emit_error failed 'cannot create the job directory'; return 1; }
+	chmod 0700 "$RUN"
+	if ! mkdir "$RUN/lock" 2> /dev/null; then
+		if [ -z "$(cat "$RUN/lock/pid" 2> /dev/null || :)" ] || job_running; then
+			emit_error busy 'another operation is running'
+			return 1
+		fi
+		rm -rf "${RUN:?}/lock"
+		mkdir "$RUN/lock" 2> /dev/null || { emit_error busy 'another operation is running'; return 1; }
+	fi
+	rm -rf "${RUN:?}"/[0-9]*-[0-9]*
+	id="$(date +%s)-$$"
+	dir=$RUN/$id
+	mkdir -p "$dir" || { rm -rf "${RUN:?}/lock"; emit_error failed 'cannot create the job directory'; return 1; }
+	(
+		rc=0
+		"$CLI" "$@" > "$dir/log" 2>&1 || rc=$?
+		printf '%s\n' "$rc" > "$dir/exit.new"
+		#!NOTE: the lock goes first: once the exit code is visible a new job may start at once,
+		# and a lock still held by this finishing subshell would answer it with busy.
+		rm -rf "${RUN:?}/lock"
+		mv "$dir/exit.new" "$dir/exit"
+	) < /dev/null > /dev/null 2>&1 &
+	printf '%s\n' "$!" > "$RUN/lock/pid" 2> /dev/null || :
+	printf '{"job":"%s"}\n' "$id"
+}
+
+# A finished job leaves its exit code; a job whose process vanished without one is reported as failed.
+method_job_status() {
+	local args id dir state rc code
+	args=$(cat)
+	id=$(arg job "$args")
+	case $id in '' | *[!0-9-]*) emit_error invalid 'invalid job'; return ;; esac
+	dir=$RUN/$id
+	[ -d "$dir" ] || { emit_error invalid 'unknown job'; return; }
+	rc=
+	if [ -s "$dir/exit" ]; then
+		state=finished
+		rc=$(cat "$dir/exit")
+	elif job_running; then
+		state=running
+	else
+		state=finished
+		rc=1
+	fi
+	code=
+	{ [ -z "$rc" ] || [ "$rc" = 0 ]; } || code=$(code_of "$rc")
+	[ -f "$dir/log" ] || : > "$dir/log"
+	awk -v state="$state" -v rc="$rc" -v code="$code" "$AWK_ESC"'
+		BEGIN { FS = "\t"; printf "{\"state\":\"%s\"", (state == "finished" ? "done" : state) }
+		{
+			ring[NR % 40] = $0
+			if (NF >= 3 && ($2 == "baked" || $2 == "restore")) {
+				if (np++) pk = pk ","
+				pk = pk "{\"name\":\"" esc($1) "\",\"mode\":\"" esc($2) "\",\"size\":\"" esc($3) "\",\"profile\":" ($4 == "yes" ? "true" : "false") ",\"source\":\"" esc($5) "\"}"
+			} else if (match($0, /^[a-z_]+=/)) {
+				k = substr($0, 1, RLENGTH - 1)
+				if (nf++) fl = fl ","
+				fl = fl "\"" k "\":\"" esc(substr($0, RLENGTH + 1)) "\""
+			}
+			if (index($0, "openwrt-upgrade: ") == 1) last = substr($0, 18)
+			else if ($0 != "") alt = $0
+		}
+		END {
+			if (rc != "") printf ",\"exit\":%s", rc
+			text = ""
+			for (i = NR - 39; i <= NR; i++) if (i >= 1) text = text (text == "" ? "" : "\\n") esc(ring[i % 40])
+			printf ",\"log\":\"%s\"", text
+			if (state == "finished") printf ",\"result\":{%s%s\"packages\":[%s]}", fl, (nf ? "," : ""), pk
+			if (code != "") {
+				m = (last != "" ? last : alt)
+				if (m == "") m = "the operation ended without a message"
+				printf ",\"error\":{\"code\":\"%s\",\"message\":\"%s\"}", code, esc(m)
+			}
+			printf "}\n"
+		}' "$dir/log"
+}
+
+# ---------- read methods ----------
+
+method_status() {
+	run_cli status || return 0
+	printf '%s\n' "$CLI_OUT" | awk "$AWK_ESC"'
+		BEGIN { printf "{" }
+		match($0, /^[a-z_]+=/) {
+			k = substr($0, 1, RLENGTH - 1)
+			v = substr($0, RLENGTH + 1)
+			if (n++) printf ","
+			if (k == "packages" || k == "warnings") printf "\"%s\":%d", k, v + 0
+			else if (k == "autosave") printf "\"%s\":%s", k, (v == "1" ? "true" : "false")
+			else printf "\"%s\":\"%s\"", k, esc(v)
+		}
+		END { printf "}\n" }'
+}
+
+method_packages() {
+	run_cli packages || return 0
+	printf '%s\n' "$CLI_OUT" | awk "$AWK_ESC"'
+		BEGIN { printf "{\"packages\":[" }
+		NF { if (n++) printf ","; printf "\"%s\"", esc($1) }
+		END { printf "]}\n" }'
+}
+
+# hooks: name, source and enabled from the command; the last log line of each hook as its last result.
+method_hooks() {
+	local tmp hooks
+	run_cli hooks || return 0
+	hooks=$CLI_OUT
+	run_cli log 5000 || return 0
+	tmp=$(mktemp) || { emit_error failed 'cannot create a temporary file'; return 0; }
+	printf '%s\n' "$CLI_OUT" > "$tmp"
+	printf '%s\n' "$hooks" | awk "$AWK_ESC"'
+		BEGIN { FS = "\t"; printf "{\"hooks\":[" }
+		FILENAME == ARGV[1] {
+			s = substr($0, 21)
+			if (substr(s, 1, 1) == "[" && (e = index(s, "]")) > 2) last[substr(s, 2, e - 2)] = substr(s, e + 2)
+			next
+		}
+		NF >= 3 {
+			if (n++) printf ","
+			printf "{\"name\":\"%s\",\"source\":\"%s\",\"enabled\":%s,\"last\":\"%s\"}", esc($1), esc($2), ($3 == "enabled" ? "true" : "false"), esc(last[$1])
+		}
+		END { printf "]}\n" }' "$tmp" -
+	rm -f "$tmp"
+}
+
+method_log() {
+	local args lines
+	args=$(cat)
+	lines=$(arg lines "$args")
+	[ -n "$lines" ] || lines=200
+	case $lines in *[!0-9]*) emit_error invalid 'invalid number of lines'; return ;; esac
+	if [ "$lines" -lt 1 ] || [ "$lines" -gt 5000 ]; then emit_error invalid 'invalid number of lines'; return; fi
+	run_cli log "$lines" || return 0
+	printf '%s\n' "$CLI_OUT" | awk "$AWK_ESC"'
+		BEGIN { printf "{\"lines\":[" }
+		$0 != "" { if (n++) printf ","; printf "\"%s\"", esc($0) }
+		END { printf "]}\n" }'
+}
+
+# ---------- jobs ----------
+
+method_analyze() { job_start analyze || :; }
+
+method_check() {
+	local args version
+	args=$(cat)
+	version=$(arg version "$args")
+	if [ -z "$version" ]; then
+		job_start check || :
+	elif valid_version "$version"; then
+		job_start check "$version" || :
+	else
+		emit_error invalid 'invalid target version'
+	fi
+}
+
+method_upgrade() {
+	local args version
+	args=$(cat)
+	version=$(arg version "$args")
+	valid_version "$version" || { emit_error invalid 'invalid target version'; return; }
+	job_start upgrade "$version" || :
+}
+
+method_retry() { job_start retry || :; }
+
+# ---------- write methods ----------
+
+# name_command <json> <command...>: runs the command with the validated package name appended.
+name_command() {
+	local args name
+	args=$1
+	shift
+	name=$(arg name "$args")
+	valid_name "$name" || { emit_error invalid 'invalid package name'; return 0; }
+	run_cli "$@" "$name" || return 0
+	printf '{"ok":true}\n'
+}
+
+method_package_add() { name_command "$(cat)" add; }
+method_package_remove() { name_command "$(cat)" remove; }
+
+method_image_set() {
+	local args image
+	args=$(cat)
+	image=$(arg image "$args")
+	case $image in
+		true | 1) name_command "$args" image add ;;
+		false | 0) name_command "$args" image remove ;;
+		*) emit_error invalid 'image must be true or false' ;;
+	esac
+}
+
+method_resume() {
+	run_cli resume || return 0
+	printf '{"ok":true}\n'
+}
+
+# ---------- dispatch ----------
+
+case "${1:-}" in
+	list)
+		cat <<'EOF'
+{
+	"status":         { },
+	"packages":       { },
+	"hooks":          { },
+	"log":            { "lines": 200 },
+	"job_status":     { "job": "" },
+	"analyze":        { },
+	"check":          { "version": "" },
+	"package_add":    { "name": "" },
+	"package_remove": { "name": "" },
+	"image_set":      { "name": "", "image": false },
+	"upgrade":        { "version": "" },
+	"retry":          { },
+	"resume":         { }
+}
+EOF
+		;;
+	call)
+		case "${2:-}" in
+			status) method_status ;;
+			packages) method_packages ;;
+			hooks) method_hooks ;;
+			log) method_log ;;
+			job_status) method_job_status ;;
+			analyze) method_analyze ;;
+			check) method_check ;;
+			package_add) method_package_add ;;
+			package_remove) method_package_remove ;;
+			image_set) method_image_set ;;
+			upgrade) method_upgrade ;;
+			retry) method_retry ;;
+			resume) method_resume ;;
+			*) emit_error invalid 'unknown method' ;;
+		esac
+		;;
+	*)
+		emit_error invalid 'expected: list | call <method>'
+		;;
+esac

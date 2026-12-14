@@ -379,6 +379,8 @@ ou analyze
 want_rc 0 analyze
 has "$out" "$(printf 'curl\tbaked\tunknown')" 'analyze shows the baked package'
 has "$out" "$(printf 'htop\trestore\tunknown')" 'analyze shows the restored package'
+has "$out" "$(printf 'curl\tbaked\tunknown\tno\tofficial')" 'analyze: a baked package outside the profile and its source'
+has "$out" "$(printf 'htop\trestore\tunknown\tyes\tthird-party')" 'analyze: a package no official feed offers'
 ou image remove curl
 want_rc 0 'image remove'
 ou analyze

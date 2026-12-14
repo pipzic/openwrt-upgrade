@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# luci-app-openwrt-upgrade -- LuCI frontend for openwrt-upgrade.
+#
+include $(TOPDIR)/rules.mk
+
+PKG_NAME:=luci-app-openwrt-upgrade
+# build.sh (M5) substitutes these two values from versions.env.
+PKG_VERSION:=0.3.0
+PKG_RELEASE:=3
+
+PKG_MAINTAINER:=openwrt-upgrade contributors
+
+LUCI_TITLE:=LuCI support for openwrt-upgrade
+LUCI_DEPENDS:=+openwrt-upgrade +jsonfilter
+LUCI_PKGARCH:=all
+
+PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)
+
+include $(INCLUDE_DIR)/package.mk
+
+define Package/$(PKG_NAME)
+  SECTION:=luci
+  CATEGORY:=LuCI
+  SUBMENU:=3. Applications
+  TITLE:=$(LUCI_TITLE)
+  DEPENDS:=$(LUCI_DEPENDS)
+  # Runtime only: the view files need no LuCI build, so the SDK must not compile it.
+  EXTRA_DEPENDS:=luci-base (>=0)
+  PKGARCH:=$(LUCI_PKGARCH)
+endef
+
+define Package/$(PKG_NAME)/description
+  LuCI web UI for openwrt-upgrade: status and upgrade, the package profile and what is
+  baked into the image, settings and hooks, and the upgrade log.
+endef
+
+define Build/Prepare
+	mkdir -p $(PKG_BUILD_DIR)
+endef
+
+define Build/Configure
+endef
+
+# PO2LMO is passed in by scripts/build.sh (M5), built from the SDK's LuCI feed.
+define Build/Compile
+	$(PO2LMO) ./po/ru/openwrt-upgrade.po $(PKG_BUILD_DIR)/openwrt-upgrade.ru.lmo
+endef
+
+define Package/$(PKG_NAME)/install
+	$(INSTALL_DIR) $(1)/www
+	$(CP) -r ./htdocs/* $(1)/www/
+	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/i18n
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/openwrt-upgrade.ru.lmo $(1)/usr/lib/lua/luci/i18n/openwrt-upgrade.ru.lmo
+	$(CP) -r ./root/. $(1)/
+	chmod 0755 $(1)/usr/libexec/rpcd/openwrt-upgrade
+endef
+
+# rpcd scans its plugin directory when it starts or reloads.
+define Package/$(PKG_NAME)/postinst
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] && exit 0
+rm -rf /tmp/luci-modulecache /tmp/luci-indexcache*
+/etc/init.d/rpcd reload
+exit 0
+endef
+
+$(eval $(call BuildPackage,$(PKG_NAME)))

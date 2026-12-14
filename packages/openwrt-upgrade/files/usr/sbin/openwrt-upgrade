@@ -640,16 +640,23 @@ cmd_image() {
 	esac
 }
 
+# analyze: one tab separated row per package: name, baked|restore, size (unknown), in-profile yes|no and
+# source official|third-party; then the size lines and fits. The rows are what the LuCI app shows.
 cmd_analyze() {
-	local image tmp
+	local image tmp rows name mode size inprof source
 	image=$(image_packages) || die 1 'cannot collect the image packages'
 	tmp=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	rows=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
 	printf '%s\n' "$image" > "$tmp"
 	{ cat "$PROFILE" 2>/dev/null || :; } | awk -v image="$tmp" '
 		BEGIN { while ((getline p < image) > 0) if (p != "") baked[p] = 1 }
-		NF { seen[$0] = 1; printf "%s\t%s\tunknown\n", $0, ($0 in baked) ? "baked" : "restore" }
-		END { for (p in baked) if (!(p in seen)) printf "%s\tbaked\tunknown\n", p }' | LC_ALL=C sort
-	rm -f "$tmp"
+		NF { seen[$0] = 1; printf "%s\t%s\tunknown\tyes\n", $0, ($0 in baked) ? "baked" : "restore" }
+		END { for (p in baked) if (!(p in seen)) printf "%s\tbaked\tunknown\tno\n", p }' | LC_ALL=C sort > "$rows"
+	while IFS="	" read -r name mode size inprof || [ -n "$name" ]; do
+		if is_official "$name"; then source=official; else source=third-party; fi
+		printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$mode" "$size" "$inprof" "$source"
+	done < "$rows"
+	rm -f "$tmp" "$rows"
 	size_collect "$image"
 	size_print
 	printf 'fits=%s\n' "$(fits_of "$SIZE_EST" "$SIZE_CAP")"

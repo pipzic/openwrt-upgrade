@@ -1,0 +1,17 @@
+{
+	"luci-app-openwrt-upgrade": {
+		"description": "Grant access to manage openwrt-upgrade via LuCI",
+		"read": {
+			"ubus": {
+				"openwrt-upgrade": [ "status", "packages", "hooks", "log", "job_status", "analyze", "check" ]
+			},
+			"uci": [ "openwrt-upgrade" ]
+		},
+		"write": {
+			"ubus": {
+				"openwrt-upgrade": [ "package_add", "package_remove", "image_set", "upgrade", "retry", "resume" ]
+			},
+			"uci": [ "openwrt-upgrade" ]
+		}
+	}
+}

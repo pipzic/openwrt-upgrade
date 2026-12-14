@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0-r3 - 2026-12-14
+
+- New package `luci-app-openwrt-upgrade`: LuCI pages under System, Upgrade (Status, Packages, Settings,
+  Log) on top of an rpcd plugin that adapts the `openwrt-upgrade` command; ACL `luci-app-openwrt-upgrade`;
+  Russian translation.
+- `analyze` rows now carry two more tab separated columns: whether the package is in the profile
+  (`yes`/`no`) and its source (`official`/`third-party`).
+
 ## 0.2.0-r2 - 2026-12-14
 
 - Image size check: flash capacity (UBI and NOR), size of the current image, an estimate before the build

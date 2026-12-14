@@ -1,0 +1,302 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: ru\n"
+"Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
+
+msgid "%d warnings"
+msgstr "Предупреждений: %d"
+
+msgid "%s to %s."
+msgstr "%s → %s."
+
+msgid "Add to profile"
+msgstr "Добавить в профиль"
+
+msgid "An upgrade is in progress or has not finished; checking is disabled."
+msgstr "Обновление идёт или не завершено; проверка отключена."
+
+msgid "An upgrade is in progress or waiting for the first boot."
+msgstr "Обновление идёт или ждёт первой загрузки."
+
+msgid "An upgrade is in progress; retrying is disabled."
+msgstr "Идёт обновление; повтор отключён."
+
+msgid "Analyzing the packages..."
+msgstr "Анализ пакетов..."
+
+msgid "Another operation is still running. Try again when it finishes."
+msgstr "Другая операция ещё выполняется. Повторите, когда она завершится."
+
+msgid "Bake into image"
+msgstr "Вшить в образ"
+
+msgid "Baked into the image"
+msgstr "Вшито в образ"
+
+msgid "Baked into the image: "
+msgstr "Вшито в образ: "
+
+msgid "Built-in hook."
+msgstr "Встроенный хук."
+
+msgid "Cancel"
+msgstr "Отмена"
+
+msgid "Check"
+msgstr "Проверить"
+
+msgid "Checking the upgrade"
+msgstr "Проверка обновления"
+
+msgid "Directories kept unchanged"
+msgstr "Каталоги без изменений"
+
+msgid "Enter a package name"
+msgstr "Введите имя пакета"
+
+msgid "Enter an absolute path"
+msgstr "Введите абсолютный путь"
+
+msgid "Estimated image: %s of %s flash capacity."
+msgstr "Оценка образа: %s из %s ёмкости флеш-памяти."
+
+msgid "Estimated size"
+msgstr "Оценка размера"
+
+msgid "External overlay disk"
+msgstr "Внешний диск overlay"
+
+msgid "Failed: fix the problem and resume"
+msgstr "Сбой: устраните проблему и продолжите"
+
+msgid "Flash capacity"
+msgstr "Ёмкость флеш-памяти"
+
+msgid "Hook time limit (seconds)"
+msgstr "Лимит времени хука (секунды)"
+
+msgid "Hooks"
+msgstr "Хуки"
+
+msgid "Hooks save and restore the state of a component around the upgrade. A disabled hook is skipped."
+msgstr "Хуки сохраняют и восстанавливают состояние компонента вокруг обновления. Отключённый хук пропускается."
+
+msgid "How long one hook may run. Default: 600."
+msgstr "Сколько может работать один хук. По умолчанию: 600."
+
+msgid "How many times a hook that asks to try again later is retried. Default: 10."
+msgstr "Сколько раз повторяется хук, который просит попробовать позже. По умолчанию: 10."
+
+msgid "Idle"
+msgstr "Простой"
+
+msgid "If disabled, an image larger than the flash capacity only produces a warning."
+msgstr "Если выключено, образ больше ёмкости флеш-памяти вызывает только предупреждение."
+
+msgid "Image is being installed"
+msgstr "Образ устанавливается"
+
+msgid "Image size"
+msgstr "Размер образа"
+
+msgid "In profile"
+msgstr "В профиле"
+
+msgid "Installing the missing packages"
+msgstr "Установка недостающих пакетов"
+
+msgid "Invalid input."
+msgstr "Некорректный ввод."
+
+msgid "Last result"
+msgstr "Последний результат"
+
+msgid "Last result: %s"
+msgstr "Последний результат: %s"
+
+msgid "Last upgrade finished with warnings; see the Log page."
+msgstr "Последнее обновление завершилось с предупреждениями; см. страницу «Журнал»."
+
+msgid "Last upgrade finished without problems."
+msgstr "Последнее обновление завершилось без проблем."
+
+msgid "Log"
+msgstr "Журнал"
+
+msgid "Main settings"
+msgstr "Основные настройки"
+
+msgid "No upgrade has run yet."
+msgstr "Обновлений ещё не было."
+
+msgid "No warnings."
+msgstr "Предупреждений нет."
+
+msgid "Only official packages can be baked into the image."
+msgstr "В образ можно вшить только официальные пакеты."
+
+msgid "Only packages from official feeds. The Packages page is the easier way to change this list."
+msgstr "Только пакеты из официальных репозиториев. Список проще менять на странице «Пакеты»."
+
+msgid "Package"
+msgstr "Пакет"
+
+msgid "Packages"
+msgstr "Пакеты"
+
+msgid "Packages baked into the image"
+msgstr "Пакеты, вшитые в образ"
+
+msgid "Packages in the profile"
+msgstr "Пакетов в профиле"
+
+msgid "Packages in the profile are restored after an upgrade. Packages marked \"bake into image\" are built into the new firmware instead."
+msgstr "Пакеты из профиля восстанавливаются после обновления. Пакеты с пометкой «вшить в образ» встраиваются в новую прошивку."
+
+msgid "Rebooting"
+msgstr "Перезагрузка"
+
+msgid "Refresh"
+msgstr "Обновить"
+
+msgid "Refuse an image that does not fit"
+msgstr "Отклонять образ, который не помещается"
+
+msgid "Release"
+msgstr "Релиз"
+
+msgid "Remove"
+msgstr "Удалить"
+
+msgid "Restored after the flash"
+msgstr "Восстанавливается после прошивки"
+
+msgid "Restored after the flash: "
+msgstr "Восстанавливается после прошивки: "
+
+msgid "Restoring packages after the flash"
+msgstr "Восстановление пакетов после прошивки"
+
+msgid "Resume"
+msgstr "Продолжить"
+
+msgid "Retry failed"
+msgstr "Повторить неудавшиеся"
+
+msgid "Retry limit"
+msgstr "Лимит повторов"
+
+msgid "Room kept for the new overlay (kB)"
+msgstr "Запас для нового overlay (кБ)"
+
+msgid "Save the package profile automatically"
+msgstr "Сохранять профиль пакетов автоматически"
+
+msgid "Settings"
+msgstr "Настройки"
+
+msgid "Size"
+msgstr "Размер"
+
+msgid "Source"
+msgstr "Источник"
+
+msgid "State"
+msgstr "Состояние"
+
+msgid "Status"
+msgstr "Состояние"
+
+msgid "Subtracted from the flash capacity when the image size is checked. Default: 2048."
+msgstr "Вычитается из ёмкости флеш-памяти при проверке размера образа. По умолчанию: 2048."
+
+msgid "Target version"
+msgstr "Целевая версия"
+
+msgid "The image does not fit into the flash. Move baked packages to restore on the Packages page."
+msgstr "Образ не помещается во флеш-память. Переведите вшитые пакеты в восстановление на странице «Пакеты»."
+
+msgid "The image does not fit."
+msgstr "Образ не помещается."
+
+msgid "The image does not fit. Move baked packages to restore."
+msgstr "Образ не помещается. Переведите вшитые пакеты в восстановление."
+
+msgid "The log is empty."
+msgstr "Журнал пуст."
+
+msgid "The router did not return the result."
+msgstr "Роутер не вернул результат."
+
+msgid "The router downloads the image, flashes it and reboots. This page loses the connection until it is back."
+msgstr "Роутер скачает образ, прошьёт его и перезагрузится. Пока он не вернётся, страница потеряет связь."
+
+msgid "The service updates the profile once a minute and writes files only when something changed."
+msgstr "Служба обновляет профиль раз в минуту и пишет файлы только при изменениях."
+
+msgid "These directories move to the external disk as they are. Default: /opt."
+msgstr "Эти каталоги переносятся на внешний диск без изменений. По умолчанию: /opt."
+
+msgid "These settings apply to the next upgrade and to the background service."
+msgstr "Эти настройки действуют при следующем обновлении и для фоновой службы."
+
+msgid "Unknown error"
+msgstr "Неизвестная ошибка"
+
+msgid "Upgrade"
+msgstr "Обновление"
+
+msgid "Upgrade Log"
+msgstr "Журнал обновления"
+
+msgid "Upgrade Settings"
+msgstr "Настройки обновления"
+
+msgid "Upgrade Status"
+msgstr "Состояние обновления"
+
+msgid "Upgrade the router?"
+msgstr "Обновить роутер?"
+
+msgid "Upgrade to a new version"
+msgstr "Обновление до новой версии"
+
+msgid "Upgrading"
+msgstr "Обновление"
+
+msgid "User hook."
+msgstr "Пользовательский хук."
+
+msgid "Version"
+msgstr "Версия"
+
+msgid "Waiting for a reboot"
+msgstr "Ожидание перезагрузки"
+
+msgid "Working..."
+msgstr "Выполняется..."
+
+msgid "latest of the current series"
+msgstr "последняя в текущей серии"
+
+msgid "no"
+msgstr "нет"
+
+msgid "nothing"
+msgstr "ничего"
+
+msgid "nothing extra"
+msgstr "ничего лишнего"
+
+msgid "official"
+msgstr "официальный"
+
+msgid "third-party"
+msgstr "сторонний"
+
+msgid "unknown"
+msgstr "неизвестно"
+
+msgid "yes"
+msgstr "да"

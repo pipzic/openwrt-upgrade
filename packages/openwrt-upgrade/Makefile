@@ -9,8 +9,8 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=openwrt-upgrade
 # build.sh (M5) substitutes these two values from versions.env.
-PKG_VERSION:=0.2.0
-PKG_RELEASE:=2
+PKG_VERSION:=0.3.0
+PKG_RELEASE:=3
 
 PKG_MAINTAINER:=openwrt-upgrade contributors
 

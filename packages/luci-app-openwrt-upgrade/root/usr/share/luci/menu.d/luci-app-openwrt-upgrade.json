@@ -1,0 +1,56 @@
+{
+	"admin/system/openwrt-upgrade": {
+		"title": "Upgrade",
+		"order": 70,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [ "luci-app-openwrt-upgrade" ]
+		}
+	},
+	"admin/system/openwrt-upgrade/status": {
+		"title": "Status",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "openwrt-upgrade/status"
+		},
+		"depends": {
+			"acl": [ "luci-app-openwrt-upgrade" ]
+		}
+	},
+	"admin/system/openwrt-upgrade/packages": {
+		"title": "Packages",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "openwrt-upgrade/packages"
+		},
+		"depends": {
+			"acl": [ "luci-app-openwrt-upgrade" ]
+		}
+	},
+	"admin/system/openwrt-upgrade/settings": {
+		"title": "Settings",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "openwrt-upgrade/settings"
+		},
+		"depends": {
+			"acl": [ "luci-app-openwrt-upgrade" ]
+		}
+	},
+	"admin/system/openwrt-upgrade/log": {
+		"title": "Log",
+		"order": 40,
+		"action": {
+			"type": "view",
+			"path": "openwrt-upgrade/log"
+		},
+		"depends": {
+			"acl": [ "luci-app-openwrt-upgrade" ]
+		}
+	}
+}

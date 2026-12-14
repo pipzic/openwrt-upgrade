@@ -19,6 +19,35 @@ else
 	printf 'dash not found: tests under dash skipped\n' >&2
 fi
 
+printf '== rpcd plugin tests\n'
+sh "$project/tests/rpcd.sh" || status=1
+if command -v dash > /dev/null 2>&1; then
+	TEST_SH=dash dash "$project/tests/rpcd.sh" || status=1
+fi
+
+printf '== LuCI app\n'
+luci="$project/packages/luci-app-openwrt-upgrade"
+if command -v jq > /dev/null 2>&1; then
+	for file in "$luci"/root/usr/share/luci/menu.d/*.json "$luci"/root/usr/share/rpcd/acl.d/*.json; do
+		jq empty "$file" || status=1
+	done
+else
+	printf 'jq not found: JSON files not checked\n' >&2
+	status=1
+fi
+if command -v node > /dev/null 2>&1; then
+	for file in "$luci"/htdocs/luci-static/resources/openwrt-upgrade/*.js "$luci"/htdocs/luci-static/resources/view/openwrt-upgrade/*.js; do
+		node --check "$file" || status=1
+	done
+else
+	printf 'node not found: views not syntax checked (node is a dev tool, not needed on routers)\n'
+fi
+if command -v msgfmt > /dev/null 2>&1; then
+	msgfmt -c -o /dev/null "$luci/po/ru/openwrt-upgrade.po" 2> /dev/null || { msgfmt -c -o /dev/null "$luci/po/ru/openwrt-upgrade.po"; status=1; }
+else
+	printf 'msgfmt not found: translation not checked\n'
+fi
+
 printf '== shellcheck\n'
 if command -v shellcheck > /dev/null 2>&1; then
 	{ find "$project/packages" "$project/scripts" "$project/tests" -type f; printf '%s\n' "$project/install.sh"; } > "$work/all"

@@ -6,7 +6,7 @@ owner explicitly chose to bake in. Everything else from the user's profile is in
 repositories after the flash. Every component saves and restores its own state through hooks; extroot,
 third-party apk feeds and Docker are built in.
 
-**Status:** blocks M1 (package layout, core), M2 (hooks) and M3 (image size check) are done. The feed
+**Status:** blocks M1 (package layout, core), M2 (hooks), M3 (image size check) and M4 (LuCI app) are done. The feed
 and installer (M5) and the full documentation (M5) come later. This code never flashes a router by
 itself: installing the package and the checks are safe, and a flash starts only with the explicit command
 `openwrt-upgrade upgrade <version>`.
@@ -22,8 +22,13 @@ packages/openwrt-upgrade/            package Makefile (package.mk, PKGARCH:=all,
   files/lib/upgrade/keep.d/openwrt-upgrade   what survives a flash (instead of sysupgrade.conf)
   files/usr/libexec/openwrt-upgrade/ detect, extroot-stage, firstboot
   files/usr/share/openwrt-upgrade/hooks.d/   built-in hooks 10-extroot, 20-feeds, 50-docker
-scripts/check.sh                     tests (sh and dash) and shellcheck
-tests/run.sh                         tests on mocks
+packages/luci-app-openwrt-upgrade/  LuCI app (PKGARCH:=all), see "LuCI app"
+  root/usr/libexec/rpcd/openwrt-upgrade      rpcd plugin, an adapter over the command
+  root/usr/share/{rpcd/acl.d,luci/menu.d}/   ACL and menu
+  htdocs/luci-static/resources/              the four views and a shared module
+  po/ru/openwrt-upgrade.po                   Russian translation
+scripts/check.sh                     tests (sh and dash), LuCI file checks and shellcheck
+tests/run.sh, tests/rpcd.sh          tests of the command and of the rpcd plugin, on mocks
 install.sh                           local install of the layout (until the feed exists)
 versions.env, CHANGELOG.md           version of the package and its history
 ```
@@ -141,14 +146,41 @@ which `owut` would need otherwise, and third-party packages are never baked in (
 the flash). If the running image was built with an ASU defaults script (`99-asu-defaults`), the first-boot
 script of this package replaces it.
 
+## LuCI app
+
+Install both packages: `apk add openwrt-upgrade luci-app-openwrt-upgrade` (the second pulls in the first).
+The pages appear under System, Upgrade.
+
+| Page | What it does |
+|---|---|
+| Status | release, phase and last result; a version box (empty: the latest release of the current series) and **Check** (what is baked and what is restored, estimated and real image size against the flash capacity); **Upgrade** after a confirmation that lists both sets and the reboot, with a progress window and a reconnect when the router is back; disabled with the reason when the image does not fit; **Resume** after a failed first boot |
+| Packages | every package of the profile and of the image: source (official or third-party), size when known, in the profile, a switch bake into the image or restore (off for third-party packages), add and remove for the profile, and a summary bar of the estimate against the capacity |
+| Settings | the UCI options of `/etc/config/openwrt-upgrade` and one switch per hook (built-in or user, with its last log line) that edits `disabled_hook` |
+| Log | the upgrade log with warnings highlighted and **Retry failed** |
+
+The pages talk to the ubus object `openwrt-upgrade`, served by `/usr/libexec/rpcd/openwrt-upgrade`. It only
+adapts the command: it parses the `key=value` and tab separated output into JSON and maps exit codes to
+error codes (2 `invalid`, 75 `busy`, 3 `too_big`, 4 `phase`, anything else `failed`). Methods: `status`,
+`packages`, `hooks`, `log`, `job_status`, `analyze`, `check`, `package_add`, `package_remove`, `image_set`, `upgrade`,
+`retry`, `resume`. `analyze`, `check`, `upgrade` and `retry` run in the background (LuCI gives up after
+about 20 seconds); they answer with a job id, and `job_status` reports `running` or `done` with the exit code,
+the parsed result and the log tail. One job runs at a time; its files live in `/var/run/openwrt-upgrade-job`
+(RAM). An upgrade ends with a reboot, so its job disappears and the page waits for the router to return.
+
+The ACL `luci-app-openwrt-upgrade` grants read access to `status`, `packages`, `hooks`, `log`, `job_status`,
+`analyze`, `check` and the UCI config; write access to `package_add`, `package_remove`, `image_set`, `upgrade`,
+`retry`, `resume` and the UCI config.
+
 ## Development checks
 
 ```sh
 sh scripts/check.sh
 ```
 
-It runs `tests/run.sh` under `sh` and `dash`, and `shellcheck -s sh` on all shell files of the package.
-`dash` and `shellcheck` are required. The repository contains only `example.org` and RFC 5737 addresses.
+It runs `tests/run.sh` and `tests/rpcd.sh` under `sh` and `dash` (the rpcd tests need `jq`, which stands in
+for the OpenWrt-only `jsonfilter`), checks the LuCI files (`jq empty` on the JSON, `node --check` on the views,
+`msgfmt -c` on the translation; the last two are skipped with a note when the tool is missing) and runs
+`shellcheck -s sh` on all shell files of the package. `dash`, `jq` and `shellcheck` are required. The repository contains only `example.org` and RFC 5737 addresses.
 
 ## Limitations
 
