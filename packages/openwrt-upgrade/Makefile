@@ -7,8 +7,8 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=openwrt-upgrade
 # scripts/build.sh substitutes these two values from versions.env.
-PKG_VERSION:=0.6.0
-PKG_RELEASE:=7
+PKG_VERSION:=0.6.1
+PKG_RELEASE:=8
 
 PKG_LICENSE:=Apache-2.0
 PKG_LICENSE_FILES:=LICENSE
@@ -55,6 +55,7 @@ define Package/openwrt-upgrade/install
 	$(INSTALL_DATA) ./files/lib/upgrade/keep.d/openwrt-upgrade $(1)/lib/upgrade/keep.d/openwrt-upgrade
 	$(INSTALL_BIN) ./files/usr/libexec/openwrt-upgrade/* $(1)/usr/libexec/openwrt-upgrade/
 	$(INSTALL_BIN) ./files/usr/share/openwrt-upgrade/hooks.d/* $(1)/usr/share/openwrt-upgrade/hooks.d/
+	$(INSTALL_DATA) ./files/usr/share/openwrt-upgrade/image-packages $(1)/usr/share/openwrt-upgrade/image-packages
 endef
 
 # A running upgrade is never restarted from here: when the restore itself installs this

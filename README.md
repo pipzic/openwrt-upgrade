@@ -39,7 +39,7 @@ versions.env, CHANGELOG.md           versions and history
 LICENSE, NOTICE                      Apache-2.0 and notices
 ```
 
-State lives in `/etc/openwrt-upgrade/`: `packages` (profile), `world`, `phase`, `target-version`,
+State lives in `/etc/openwrt-upgrade/`: `packages` (profile), `profile-rule`, `image-packages` (optional, see below), `world`, `phase`, `target-version`,
 `from-release`, `backup-id`, `upgrade.log`, `warnings`, `result`, `state/<hook>/`, `hooks.d/` (user hooks). The
 analysis cache lives in RAM only: `/var/run/openwrt-upgrade/cache/`.
 
@@ -103,7 +103,7 @@ rm /etc/apk/repositories.d/openwrt-upgrade.list /etc/apk/keys/openwrt-upgrade.pe
 |---|---|
 | `check_on_open` | `1` (default): the Status page looks for a newer firmware when it opens (UI only, the command ignores it) |
 | `autosave` | the daemon updates the profile once a minute and writes files only when something changed |
-| `list image_package` | packages baked into the image; official feeds only |
+| `list image_package` | packages the user chose to bake into the image; official feeds only |
 | `list disabled_hook` | hooks that are skipped, by name without the `NN-` prefix |
 | `list deleted_hook` | built-in hooks that were deleted (hidden and disabled), by name without the `NN-` prefix |
 | `hook_timeout` | time limit of one hook, in seconds |
@@ -111,6 +111,33 @@ rm /etc/apk/repositories.d/openwrt-upgrade.list /etc/apk/keys/openwrt-upgrade.pe
 | `size_check` | `1` (default): an image larger than the flash capacity is refused; `0`: only a warning |
 | `min_overlay_kb` | room kept for the new overlay when the flash capacity is computed (default `2048`) |
 | `extroot.keep` | directories that move to the external disk unchanged (default `/opt`) |
+
+## Profile and required packages
+
+**The profile** is every package installed on top of the stock firmware: the world file (`/etc/apk/world`)
+minus the dependency closure of the stock default and device packages (`profiles.json` of the release).
+The autosave keeps it that way: a package you install joins the profile, a package you remove leaves it, and
+a stock package never joins. A package added by hand with `add` stays until you remove it or it was installed
+and removed again. Without network the closure of the stock packages is unknown, and the profile then only
+follows the changes of the world file. `/etc/openwrt-upgrade/profile-rule` records that the profile was
+computed by the stock rule; a profile without it is recomputed once.
+
+**Required packages.** Some packages must be in the firmware, not restored after the flash, when they are
+installed: drivers, file systems and everything the router needs to boot (an external USB disk, Docker).
+The file `/usr/share/openwrt-upgrade/image-packages` lists them, one name per line, `#` starts a comment:
+
+```text
+block-mount kmod-fs-ext4 kmod-fs-f2fs kmod-usb-storage kmod-usb3    # an external USB disk
+kmod-macvlan nftables-json                                          # Docker
+```
+
+(the real file has one name per line and a comment per group). A name whose package is not installed is
+ignored; an installed one is baked into every new image. To add your own, create
+`/etc/openwrt-upgrade/image-packages` in the same format: it is merged with the shipped list and is kept
+across the flash. The packages that the `image-packages` hooks print are required in the same way. A required
+package shows a locked, ticked switch on the Packages page with the reason as a tooltip, and
+`openwrt-upgrade image remove` does not make it a restored package. The packages you chose yourself
+(`image add`) can be switched off again at any time.
 
 ## Commands
 
@@ -129,8 +156,9 @@ openwrt-upgrade resume | restore | retry | save | detect
 ```
 
 `status` prints `key=value` lines: `phase=`, `release=`, `release_name=` (the full release text), `board=`, `packages=` (the profile),
-`baked=` (packages chosen for the image), `capacity=` (flash capacity in bytes or `unknown`), `check_on_open=`, `autosave=`,
-`target_version=`, `from_release=`, `backup_id=`, `result=` and `warnings=`.
+`baked=` (packages chosen for the image), `size_check=`, `image_count=` and `reinstall_count=` (packages in the image and packages reinstalled after flashing, from the analysis cache; absent while the cache is cold), `capacity=` (flash capacity in bytes or `unknown`), `check_on_open=`, `autosave=`,
+`target_version=`, `from_release=`, `backup_id=`, `result=`, `warnings=` and `failed_packages=` (packages of the last
+restore that could not be installed; `retry` installs them again).
 
 Output is `key=value` lines or tab separated values. Exit codes: 0 ok, 1 failure, 2 invalid input,
 3 does not fit (image larger than the flash, or not enough free memory), 4 wrong phase, 75 busy or try later.
@@ -259,6 +287,7 @@ script of this package replaces it.
 `openwrt-upgrade analyze` builds the list the Packages page shows. Rows are tab separated:
 
 ```text
+R  <name>  list|hook:<hook>   (a required package: baked because of an image list or a hook)
 P  <name>  baked|restore  <size>  yes|no (in profile)  official|third-party  <number of dependencies>  <file size>
 D  <top-level package>  <depth>  <dependency>  <size>
 ```
@@ -273,6 +302,9 @@ profile package depends on (transitively) is shown under it as a `D` row, in a t
 package plus its dependencies (installed size, and file size in the last column); the dependencies that belong
 to the stock image are not counted. A shared dependency appears under every parent but is counted once in
 `total_size` and `restore_size`. A package that is baked on purpose (in the image list) stays a row of its own.
+Translation packages (`luci-i18n-*`) are not metapackages: their dependency edges never hide another package, so
+`luci-app-dockerman` and `luci-i18n-dockerman-ru` are both rows, and the tree of a translation lists only packages
+that are no rows themselves.
 Baking a package bakes its dependencies with it, and the dependencies have no switch.
 
 **Stock image.** The stock set is the dependency closure of the default and device packages from `profiles.json`
@@ -282,7 +314,7 @@ image that the profile does not name stand in for it (`stock_source=image`).
 **Analysis cache.** The analysis (hooks, `apk policy`, the dependency graph) is slow, so the result is kept in
 `/var/run/openwrt-upgrade/cache/` (RAM, no flash writes). The key is the md5 of a fingerprint: modification time and
 size of `/lib/apk/db/installed` (install, remove, upgrade), `/etc/apk/world` (add, delete, pin),
-`/etc/openwrt-upgrade/packages` (profile), `/etc/config/openwrt-upgrade` (image list, deleted and disabled
+`/etc/openwrt-upgrade/packages` (profile), both image lists, `/etc/config/openwrt-upgrade` (image list, deleted and disabled
 hooks, options), `/etc/openwrt_release`, the repository lists, `/rom/lib/apk/db/installed` and the files in both
 `hooks.d` directories. Every command that changes the list (`add`, `remove`, `image add|remove`, `hook ...`,
 autosave) writes one of these files, so none of them invalidates the cache by hand; a change from LuCI or an
@@ -298,23 +330,23 @@ Russian translation.
 
 | Page | What it does |
 |---|---|
-| Status | the **Firmware** block: the installed release and board, the available version (bold) or "You have the latest version", a version list when several newer versions exist, and the state of the upgrade in plain words; **Check for updates** (the light check, no build; it also runs when the page opens, see the `check_on_open` setting), **Test build** (builds the image and shows its size, the flash capacity, whether it fits and the memory check; flashes nothing) and **Upgrade…** (a confirmation with the numbered steps below, the chosen version and a "reinstall the current version" option, a progress window and a reconnect when the router is back); the block **What happens when you press Upgrade** lists the steps with real numbers (baked packages, flash capacity, enabled hooks, packages restored after the reboot; the baked count is the list chosen on the Packages page); **Resume** after a failed first boot |
-| Packages | the top-level packages of the profile and of the image: source (official or third-party), size with dependencies, in the profile, a switch bake into image or restore (off for third-party packages), add and remove for the profile, a summary bar of the estimate against the capacity. Baked rows are green (a translucent colour that works in the light and in the dark theme). **Show dependencies** (off by default) shows the dependency tree under each row; **Recalculate** recomputes the cached list. This is the only place where baking is chosen |
-| Hooks | how hooks work (events, exit codes, variables); every hook with its source (built-in, user, built-in modified), an enabled switch that applies at once, its last result, **Edit**, **Delete** and **Reset to default**; **Create hook** opens the editor with a template; deleted built-in hooks are listed in a collapsed section with **Restore** |
+| Status | the **Firmware** block: `OpenWrt <version>` as installed (no revision, no board), the available version (bold) or "You have the latest version (25.12.6)" (for SNAPSHOT and release candidates: "Updates are not checked for this version"), a version list when several newer versions exist; **Check for updates** (the light check, no build; it also runs when the page opens, see the `check_on_open` setting), **Test build** (builds the image and shows its size, the flash space for the image, whether it fits in flash and the RAM check; the router is not flashed) and **Upgrade…** (a confirmation with the numbered steps below, the chosen version and a "Reinstall the current version" option, a progress window and a reconnect when the router is back). While an upgrade runs a banner names the stage (image ready, waiting for a reboot, reinstalling packages after flashing, stopped with **Resume**); an idle router shows no state line. After an upgrade one line says "Last upgrade: from → to, completed" or "completed with warnings" with a link to the log, and, when packages could not be installed, their number and **Retry failed packages**. The block **Upgrade steps** lists the steps with real numbers (packages included in the image, flash space for the image, enabled hooks, packages reinstalled after flashing; both counts come from the package analysis, through its cache: the image holds the required, chosen and hook packages, and the profile packages that are not in the image are reinstalled). The size step says so when the size check only warns (`size_check 0`) or the flash space is unknown |
+| Packages | the top-level packages of the profile and of the image: source (official or third-party), size with dependencies, in the profile, a switch **Include in image** or reinstall after flashing (off for third-party packages; locked and ticked, with the reason as a tooltip, for required packages), add and remove for the profile, a summary bar of the estimate against the capacity. Rows included in the image use the colour of the positive button of the active theme (read at runtime; a fixed green when it cannot be read). **Show dependencies** (off by default) shows the dependency tree under each row; **Recalculate** recomputes the cached list. Switches, add and remove only change a draft (changed rows are marked with a star); **Save** applies everything in one call and recalculates once, **Reset** drops the draft, and leaving the page with unsaved changes asks for confirmation. This is the only place where the packages for the image are chosen |
+| Hooks | how hooks work (events, exit codes, variables); every hook with its source (built-in, user, built-in modified), an enabled switch that applies at once, its last result, **Edit**, **Delete** and **Reset to default**; **Create hook** opens the editor with a template; deleted built-in hooks are listed in a collapsed section with **Restore** (hooks save and restore component data) |
 | Settings | the UCI options of `/etc/config/openwrt-upgrade` (check for updates when the page opens, autosave, room for the overlay, size check, hook time limit, retry limit, the directories of the external disk) |
-| Log | the upgrade log with warnings highlighted and **Retry missing packages** |
+| Log | a read-only journal of the last upgrade and package reinstallation, with warnings highlighted |
 
 The pages talk to the ubus object `openwrt-upgrade`, served by `/usr/libexec/rpcd/openwrt-upgrade`. It only
 adapts the command: it parses the `key=value` and tab separated output into JSON and maps exit codes to
 error codes (2 `invalid`, 75 `busy`, 3 `too_big`, 4 `phase`, anything else `failed`). Methods: `status`,
 `packages`, `hooks`, `hook_get`, `log`, `job_status`, `analyze` (`refresh`: true recomputes), `check` (`refresh`: true asks again), `test_build` (`version`, optional), `package_add`, `package_remove`,
-`image_set`, `hook_save`, `hook_delete`, `hook_restore`, `hook_enable`, `upgrade`, `retry`, `resume`. `analyze`, `check`, `test_build`, `upgrade` and `retry` run in the background (`check` too, because `owut dump` asks the network and a cold cache can be slow; a cached answer is ready at the first poll; LuCI gives up after
+`image_set`, `packages_apply` (all changes of the Packages page in one call: lists `remove`, `add`, `image_remove` and `image_add`; every name is checked before anything runs, the first failure stops the call), `hook_save`, `hook_delete`, `hook_restore`, `hook_enable`, `upgrade`, `retry`, `resume`. The result of `analyze` also carries `required` (package to reason). `analyze`, `check`, `test_build`, `upgrade` and `retry` run in the background (`check` too, because `owut dump` asks the network and a cold cache can be slow; a cached answer is ready at the first poll; LuCI gives up after
 about 20 seconds); they answer with a job id, and `job_status` reports `running` or `done` with the exit code,
 the parsed result and the log tail. One job runs at a time; its files live in `/var/run/openwrt-upgrade-job`
 (RAM). An upgrade ends with a reboot, so its job disappears and the page waits for the router to return.
 
 The ACL `luci-app-openwrt-upgrade` grants read access to `status`, `packages`, `hooks`, `hook_get`, `log`,
-`job_status`, `analyze`, `check`, `test_build` and the UCI config (`test_build` is a read method: it changes nothing on the router, it only uses the network and RAM); write access to `package_add`, `package_remove`, `image_set`,
+`job_status`, `analyze`, `check`, `test_build` and the UCI config (`test_build` is a read method: it changes nothing on the router, it only uses the network and RAM); write access to `package_add`, `package_remove`, `image_set`, `packages_apply`,
 `hook_save`, `hook_delete`, `hook_restore`, `hook_enable`, `upgrade`, `retry`, `resume` and the UCI config.
 
 ## Feed layout

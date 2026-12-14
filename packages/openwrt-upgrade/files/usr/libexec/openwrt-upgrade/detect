@@ -27,10 +27,6 @@ printf '%s' "$result" | jsonfilter -e '@[*].name' | LC_ALL=C sort -u > "$tmp/bas
 [ -s "$tmp/baseline" ] || { echo 'Firmware dependency list is empty.' >&2; exit 1; }
 sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' -e 's/[<>=~].*$//' /etc/apk/world | LC_ALL=C sort -u > "$tmp/world"
 awk 'FILENAME == ARGV[1] { baseline[$0] = 1; next } !($0 in baseline)' "$tmp/baseline" "$tmp/world" > "$tmp/candidates"
-: > "$tmp/dependencies"
-while IFS= read -r package; do
-	[ -n "$package" ] || continue
-	result=$(apk query --from installed --recursive --format json --fields name "$package" 2>/dev/null) || { echo "Cannot resolve $package." >&2; exit 1; }
-	printf '%s' "$result" | jsonfilter -e '@[*].name' | awk -v root="$package" '$0 != root { print }' >> "$tmp/dependencies"
-done < "$tmp/candidates"
-awk 'FILENAME == ARGV[1] { dependency[$0] = 1; next } !($0 in dependency)' "$tmp/dependencies" "$tmp/candidates" | LC_ALL=C sort -u
+# The profile is every package installed on top of the stock firmware: the world file minus the
+# closure of the stock defaults. "kernel" is a version pin, not a package.
+awk '$0 != "kernel"' "$tmp/candidates" | LC_ALL=C sort -u

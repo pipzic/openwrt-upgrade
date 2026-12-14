@@ -582,6 +582,159 @@ has_line "$out" "$(printf 'P\tdocker-compose\trestore\t107000\tyes\tofficial\t2\
 has_line "$out" "$(printf 'P\tluci\trestore\t110\tyes\tofficial\t1\t55')" 'the fallback stock set hides luci-base too'
 pass 'package graph'
 
+# ---------- translations are no metapackages ----------
+
+# i18n_setup: an app with a big dependency and a translation that depends on the app and on a library.
+i18n_setup() {
+	graph_setup
+	cat >> "$root/lib/apk/db/installed" <<'DB'
+C:Q1ll
+P:bigdep
+V:1.0-r1
+S:300
+I:1000
+
+C:Q1mm
+P:luci-app-app
+V:1.0-r1
+S:50
+I:100
+D:bigdep
+
+C:Q1nn
+P:xlib
+V:1.0-r1
+S:7
+I:20
+
+C:Q1oo
+P:luci-i18n-app-xx
+V:1.0-r1
+S:5
+I:10
+D:luci-app-app xlib
+
+DB
+	printf 'luci-app-app\nluci-i18n-app-xx\n' > "$(cfg packages)"
+}
+
+i18n_setup
+ou analyze
+want_rc 0 'analyze with a translation package'
+has_line "$out" "$(printf 'P\tluci-app-app\trestore\t1100\tyes\tthird-party\t1\t350')" 'the app is a row with its tree although a translation depends on it'
+has_line "$out" "$(printf 'D\tluci-app-app\t1\tbigdep\t1000')" 'the tree of the app'
+has_line "$out" "$(printf 'P\tluci-i18n-app-xx\trestore\t30\tyes\tthird-party\t1\t12')" 'the translation is a row of its own'
+has_line "$out" "$(printf 'D\tluci-i18n-app-xx\t1\txlib\t20')" 'the tree of the translation lists a package that is no row'
+hasnt "$out" "$(printf 'D\tluci-i18n-app-xx\t1\tluci-app-app')" 'the tree of the translation does not list the app'
+hasnt "$out" "$(printf 'D\tluci-i18n-app-xx\t2\tbigdep')" 'the tree of the translation does not list the dependencies of the app'
+# every package counts once: 1000+100+20+10
+has_line "$out" 'total_size=1130' 'translation: sizes are counted once in the total'
+pass 'translation packages in the package tree'
+
+# ---------- required packages: image lists and hooks; unticking ----------
+
+graph_setup
+printf 'htop\nnot-installed-pkg\n' > "$root/usr/share/openwrt-upgrade/image-packages"
+printf 'htop\nlibelf\n' >> "$MOCK_DIR/apk.installed"
+ou status
+hasnt "$out" image_count "status: no image_count on a cold cache"
+hasnt "$out" reinstall_count "status: no reinstall_count on a cold cache"
+ou analyze
+want_rc 0 'analyze with an image list'
+has_line "$out" "$(printf 'R\thtop\tlist')" 'a listed and installed package is required'
+has_line "$out" "$(printf 'P\thtop\tbaked\t2200\tyes\tthird-party\t1\t780')" 'a required package is baked'
+hasnt "$out" not-installed-pkg 'a listed package that is not installed is ignored'
+ou status
+has_line "$out" "image_count=1" "status: image_count from the warm cache"
+has_line "$out" "reinstall_count=3" "status: reinstall_count from the warm cache"
+# a comment and spaces in the list
+printf '# a comment\n  libelf   # trailing comment\n\n' > "$root/etc/openwrt-upgrade/image-packages"
+ou analyze
+has_line "$out" 'cache=miss' 'a new user list changes the cache key'
+has_line "$out" "$(printf 'R\tlibelf\tlist')" 'the user list is merged in'
+has "$out" "$(printf 'P\tlibelf\tbaked')" 'a package of the user list is baked'
+# a hook is a source too
+mkhook "$root/$user_hooks" 70-extra 'case ${1-} in image-packages) echo libncurses6 ;; esac'
+ou analyze
+has_line "$out" "$(printf 'R\tlibncurses6\thook:extra')" 'a package of a hook is required by that hook'
+# the first source wins
+mkhook "$root/$user_hooks" 71-again 'case ${1-} in image-packages) echo htop ;; esac'
+ou analyze
+has_line "$out" "$(printf 'R\thtop\tlist')" 'a package of the list and of a hook is reported once, by the list'
+hasnt "$out" "$(printf 'R\thtop\thook:again')" 'the second source is not reported'
+rm -f "$root/$user_hooks/71-again" "$root/$user_hooks/70-extra"
+# the chosen package: ticking and unticking
+ou image add docker-compose
+want_rc 0 'image add of a chosen package'
+ou analyze --refresh
+has "$out" "$(printf 'P\tdocker-compose\tbaked')" 'a chosen package is baked'
+ou status
+grep _count "$out" >&2
+has_line "$out" "image_count=3" "status: a chosen package is counted in the image"
+has_line "$out" "reinstall_count=1" "status: a chosen package is not reinstalled"
+hasnt "$out" "$(printf 'R\tdocker-compose')" 'a chosen package is not required'
+ou image remove docker-compose
+want_rc 0 'image remove of a chosen package'
+ou analyze --refresh
+has "$out" "$(printf 'P\tdocker-compose\trestore')" 'unticking moves a chosen package to restore'
+# unticking a required package changes nothing: it stays baked and required
+uci_db openwrt-upgrade.main.image_package htop
+ou image remove htop
+want_rc 0 'image remove of a required package'
+ou analyze --refresh
+has "$out" "$(printf 'P\thtop\tbaked')" 'a required package stays baked after an untick'
+has_line "$out" "$(printf 'R\thtop\tlist')" 'a required package stays required'
+# the same set is what the build bakes in
+core_run image_packages > "$out"
+has_line "$out" htop 'image_packages: a listed package'
+has_line "$out" libelf 'image_packages: the user list'
+hasnt "$out" not-installed-pkg 'image_packages: a package that is not installed'
+pass 'required packages and unticking'
+
+# ---------- the profile follows the stock rule ----------
+
+graph_setup
+# the world as it was at the last save, the profile with stale, stock and hand-added entries
+printf 'base-files\nlibc\nluci-base\ndocker\nhtop\nold-pkg\n' > "$(cfg world)"
+printf 'docker\nhtop\nluci-base\nold-pkg\nhand-added\n' > "$(cfg packages)"
+printf 'base-files\nlibc=1.2.5-r5\nluci-base\ndocker\ndocker-compose\nhtop\nkernel=6.12.74-r1\n' > "$root/etc/apk/world"
+ou save
+want_rc 0 'save with the stock rule'
+eq "$(cat "$(cfg packages)")" "$(printf 'docker\ndocker-compose\nhand-added\nhtop')" 'the profile is the world minus the stock firmware, hand-added entries stay'
+no_line "$(cfg packages)" old-pkg 'a removed package leaves the profile'
+no_line "$(cfg packages)" luci-base 'a stock package is not in the profile'
+no_line "$(cfg packages)" kernel 'a pin is not in the profile'
+[ -f "$(cfg profile-rule)" ] || fail 'the stock rule is recorded'
+# dependencies of other profile packages are packages of the profile too: docker is a dependency of docker-compose
+has_line "$(cfg packages)" docker 'a package that another one depends on stays in the profile'
+inode_packages=$(ls -i "$(cfg packages)")
+ou save
+eq "$(ls -i "$(cfg packages)")" "$inode_packages" 'an unchanged world does not rewrite the profile'
+# a package installed later is added, one removed is dropped
+printf 'base-files\nlibc=1.2.5-r5\nluci-base\ndocker-compose\nhtop\nnew-one\n' > "$root/etc/apk/world"
+ou save
+eq "$(cat "$(cfg packages)")" "$(printf 'docker-compose\nhand-added\nhtop\nnew-one')" 'autosave adds new and drops removed packages'
+# a package removed from the profile while still installed does not come back on a later save
+ou remove htop
+printf 'base-files\nlibc=1.2.5-r5\nluci-base\ndocker-compose\nhtop\nnew-one\nother-new\n' > "$root/etc/apk/world"
+ou save
+no_line "$(cfg packages)" htop 'a package removed from the profile stays out after a later save'
+has_line "$(cfg packages)" other-new 'a new package is still added'
+has_line "$(cfg packages)" hand-added 'a hand-added entry is kept'
+printf 'base-files\nlibc=1.2.5-r5\nluci-base\ndocker-compose\nhtop\nnew-one\n' > "$root/etc/apk/world"
+ou save
+# an older profile (no record of the rule) is recomputed even when the world did not change
+rm -f "$(cfg profile-rule)"
+printf 'htop\nluci-base\n' > "$(cfg packages)"
+ou save
+no_line "$(cfg packages)" luci-base 'an old profile without the record is recomputed'
+has_line "$(cfg packages)" new-one 'the recomputed profile has every package on top of the stock firmware'
+printf 'skipped an invalid package name in the profile\ncannot install beta\nskipped gamma: it would upgrade installed packages\n' > "$(cfg warnings)"
+ou status
+has_line "$out" 'failed_packages=2' 'an invalid-name warning is not a failed package'
+rm -f "$(cfg warnings)"
+pass 'profile by the stock rule'
+
 # ---------- analysis cache ----------
 
 graph_setup
@@ -853,9 +1006,13 @@ has "$(cfg warnings)" 'cannot install beta' 'failure is a warning'
 eq "$(cat "$(cfg phase)")" idle 'phase is idle'
 eq "$(cat "$(cfg result)")" warnings 'result is warnings'
 has_line "$(cfg packages)" beta 'failed package stays in the profile'
+ou status
+has_line "$out" 'failed_packages=1' 'status counts the packages that could not be installed'
 : > "$MOCK_DIR/apk.fail-add"
 ou retry
 want_rc 0 retry
+ou status
+has_line "$out" 'failed_packages=0' 'status: nothing failed after a retry'
 has_line "$MOCK_DIR/apk.installed" beta 'retry installs the failed package'
 eq "$(cat "$(cfg result)")" ok 'retry result'
 
@@ -1514,6 +1671,7 @@ has_line "$out" 'board=example,router' 'status: board'
 has_line "$out" 'release_name=OpenWrt 25.12.5 r12345-abcdef' 'status: release name'
 has_line "$out" 'baked=2' 'status: number of baked packages'
 has_line "$out" 'check_on_open=1' 'status: check on open is on by default'
+has_line "$out" 'size_check=1' 'status: size check is on by default'
 has_line "$out" 'capacity=unknown' 'status: capacity'
 uci_db openwrt-upgrade.main.check_on_open 0
 ou status

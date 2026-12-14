@@ -16,6 +16,12 @@ STATE=$CONFIG/state
 WORLD=$ROOT/etc/apk/world
 DISTFEEDS=$ROOT/etc/apk/repositories.d/distfeeds.list
 PROFILE=$CONFIG/packages
+# Marks a profile computed as "everything installed on top of the stock firmware".
+PROFILE_RULE=$CONFIG/profile-rule
+# Packages that must be baked into the image when they are installed: one list shipped by the
+# package, and a user list of the same format that survives the flash.
+IMAGE_LIST_BUILTIN=$ROOT/usr/share/openwrt-upgrade/image-packages
+IMAGE_LIST_USER=$CONFIG/image-packages
 PREVIOUS=$CONFIG/world
 PHASE=$CONFIG/phase
 TARGET_FILE=$CONFIG/target-version
@@ -38,6 +44,8 @@ INIT_SCRIPT=/usr/libexec/openwrt-upgrade/firstboot
 HOOK_FAILED=
 # When set, the stdout of image-packages hooks is appended to this file.
 COLLECT_FILE=
+# When set, "package<TAB>hook:<name>" lines for the image-packages hooks are appended to this file.
+COLLECT_WHO=
 # Set by cmd_upgrade: the downloaded image, removed on failure exits.
 IMAGE_FILE=
 # Used by the restore wait logging.
@@ -287,6 +295,9 @@ hook_call() {
 	hook_log "${name#??-}" "$tmp/err"
 	if [ "$event" = image-packages ] && [ -n "$COLLECT_FILE" ]; then
 		cat "$tmp/out" >> "$COLLECT_FILE"
+		if [ -n "$COLLECT_WHO" ]; then
+			tr -s ' \t' '\n' < "$tmp/out" | awk -v h="${name#??-}" '/^[A-Za-z0-9][A-Za-z0-9+_.-]*$/ { print $0 "\thook:" h }' >> "$COLLECT_WHO"
+		fi
 	else
 		hook_log "${name#??-}" "$tmp/out"
 	fi
@@ -337,9 +348,27 @@ run_hooks() {
 }
 
 # ---------- package profile ----------
+# The profile is every package installed on top of the stock firmware: the world file minus the
+# closure of the stock default packages. Packages added by hand (not in the previous world
+# snapshot) stay until they are removed.
+
+# profile_stock_rule <world> <stock set> <out> <full|incremental>: the profile by the rule above.
+# full: every package of the world outside the stock set. incremental (the rule is already
+# recorded): only packages new since the last snapshot or already in the profile, so a package
+# removed from the profile while still installed does not come back.
+profile_stock_rule() {
+	awk -v mode="$4" 'FILENAME == ARGV[1] { old[$0] = 1; next }
+		FILENAME == ARGV[2] { now[$0] = 1; next }
+		FILENAME == ARGV[3] { prof[$0] = 1; if (!($0 in old)) print; next }
+		FILENAME == ARGV[4] { stock[$0] = 1; next }
+		# "kernel" is a version pin of the world file, not a package to restore.
+		END { for (item in now) if (!(item in stock) && item != "kernel" &&
+			(mode == "full" || !(item in old) || (item in prof))) print item }' \
+		"$PREVIOUS" "$1" "$PROFILE" "$2" | LC_ALL=C sort -u > "$3"
+}
 
 profile_update() {
-	local new_world new_profile
+	local new_world new_profile stock same=0
 	[ -r "$WORLD" ] || die 1 'package selection is unavailable'
 	[ -r "$PROFILE" ] || die 1 'package profile is unavailable'
 	[ -r "$PREVIOUS" ] || die 1 'previous package selection is unavailable'
@@ -347,19 +376,37 @@ profile_update() {
 	new_world=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
 	normalize_world > "$new_world"
 	[ -s "$new_world" ] || { rm -f "$new_world"; die 1 'package selection is empty'; }
-	if cmp -s "$new_world" "$PREVIOUS"; then
+	if cmp -s "$new_world" "$PREVIOUS"; then same=1; fi
+	# A profile that follows the stock rule and a world that did not change: nothing to do.
+	if [ "$same" = 1 ] && [ -e "$PROFILE_RULE" ]; then
 		rm -f "$new_world"
 		return 0
 	fi
 	new_profile=$(mktemp "$CONFIG/.packages.XXXXXX")
-	awk 'FILENAME == ARGV[1] { old[$0] = 1; next }
-		FILENAME == ARGV[2] { now[$0] = 1; next }
-		FILENAME == ARGV[3] { if (!($0 in old) || ($0 in now)) print }
-		END { for (item in now) if (!(item in old)) print item }' \
-		"$PREVIOUS" "$new_world" "$PROFILE" | LC_ALL=C sort -u > "$new_profile"
-	mv "$new_profile" "$PROFILE"
-	cp "$new_world" "$CONFIG/.world.new"
-	mv "$CONFIG/.world.new" "$PREVIOUS"
+	stock=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	stock_set "$stock" "$PROFILE"
+	if [ "$STOCK_KIND" = defaults ]; then
+		if [ -e "$PROFILE_RULE" ]; then
+			profile_stock_rule "$new_world" "$stock" "$new_profile" incremental
+		else
+			profile_stock_rule "$new_world" "$stock" "$new_profile" full
+		fi
+		if ! cmp -s "$new_profile" "$PROFILE"; then mv "$new_profile" "$PROFILE"; fi
+		[ -e "$PROFILE_RULE" ] || write_file "$PROFILE_RULE" stock
+	elif [ "$same" = 0 ]; then
+		# Without the stock defaults (no network): follow the changes of the world file.
+		awk 'FILENAME == ARGV[1] { old[$0] = 1; next }
+			FILENAME == ARGV[2] { now[$0] = 1; next }
+			FILENAME == ARGV[3] { if (!($0 in old) || ($0 in now)) print }
+			END { for (item in now) if (!(item in old)) print item }' \
+			"$PREVIOUS" "$new_world" "$PROFILE" | LC_ALL=C sort -u > "$new_profile"
+		mv "$new_profile" "$PROFILE"
+	fi
+	rm -f "$new_profile" "$stock"
+	if [ "$same" = 0 ]; then
+		cp "$new_world" "$CONFIG/.world.new"
+		mv "$CONFIG/.world.new" "$PREVIOUS"
+	fi
 	rm -f "$new_world"
 }
 
@@ -372,22 +419,46 @@ is_official() {
 		END { exit !found }' "$DISTFEEDS" -
 }
 
-# image_packages: prints the package set to bake into the image, sorted. Fails when a hook fails.
+# list_names <file>: the package names of an image list (one per line, "#" starts a comment).
+list_names() {
+	[ -r "$1" ] || return 0
+	sed -e 's/#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$1" | awk '/^[A-Za-z0-9][A-Za-z0-9+_.-]*$/'
+}
+
+# image_packages [required file]: prints the package set to bake into the image, sorted. The set
+# is the packages the user chose (UCI image_package), the output of the image-packages hooks and
+# the names of the image lists that are installed. A name of a list that is not installed is
+# ignored. The last two groups are required: when a file is given, it gets "name<TAB>reason" lines
+# (reason "list" or "hook:<hook>", the first source wins). Fails when a hook fails.
 image_packages() {
-	local out rc=0
+	local out who req rc=0 name list
 	out=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	who=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	req=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
 	COLLECT_FILE=$out
+	COLLECT_WHO=$who
 	run_hooks image-packages || rc=$?
 	COLLECT_FILE=
+	COLLECT_WHO=
 	if [ "$rc" != 0 ]; then
-		rm -f "$out"
+		rm -f "$out" "$who" "$req"
 		return 1
 	fi
 	{
+		for list in "$IMAGE_LIST_BUILTIN" "$IMAGE_LIST_USER"; do
+			list_names "$list" | while IFS= read -r name; do
+				if apk info -e "$name" > /dev/null 2>&1; then printf '%s\tlist\n' "$name"; fi
+			done
+		done
+		cat "$who"
+	} | awk -F '\t' '!seen[$1]++' > "$req"
+	{
 		uci -q get openwrt-upgrade.main.image_package 2>/dev/null || :
 		cat "$out"
+		awk -F '\t' '{ print $1 }' "$req"
 	} | tr -s ' \t' '\n' | awk '/^[A-Za-z0-9][A-Za-z0-9+_.-]*$/' | LC_ALL=C sort -u
-	rm -f "$out"
+	if [ -n "${1-}" ]; then cp "$req" "$1"; fi
+	rm -f "$out" "$who" "$req"
 }
 
 # ---------- package graph ----------
@@ -396,6 +467,10 @@ image_packages() {
 # the package names and through the provides of the installed packages; version constraints, "!"
 # conflicts and names that nothing provides are ignored. Dependencies that belong to the stock
 # image are left out of every closure.
+# Translation packages (this name prefix) are not metapackages: they depend on their app only to
+# be installed next to it, so their dependency edges never hide another package as a non-top-level
+# row. Without this, luci-i18n-dockerman-ru would swallow the whole luci-app-dockerman stack.
+I18N_PREFIX=luci-i18n-
 #!NOTE: the awk code has no single quotes, because it lives in a shell variable.
 AWK_GRAPH='
 function strip(t,   i, c) {
@@ -469,6 +544,7 @@ function walk(pkg, depth,   s, j, d) {
 		d = substr(s, 1, j - 1)
 		s = substr(s, j)
 		if (d == top || (d in stock)) continue
+		if (skiptop && (d in isrow)) continue
 		dout = dout "D\t" top "\t" depth "\t" d "\t" num((d in isize) ? isize[d] : "") "\n"
 		if (!(d in incl)) {
 			incl[d] = 1
@@ -491,11 +567,12 @@ BEGIN {
 
 # stage 2: the rows. P: name, mode, size, in profile, source, number of dependencies, file size.
 # D: top-level package, depth, dependency, size. A package that another row pulls in is no row of
-# its own (unless it is baked on purpose); every size counts a package once.
+# its own (unless it is baked on purpose); every size counts a package once. A translation package
+# (prefix i18n) never covers another package; its tree lists only packages that are no row.
 AWK_ROWS='
 BEGIN {
 	split("", image); split("", prof); split("", src)
-	split("", rowset); split("", taken); split("", cm)
+	split("", rowset); split("", taken); split("", cm); split("", isrow); split("", covered); skiptop = 0
 	load_db(db)
 	load_set(stockf, stock)
 	load_set(imagef, image)
@@ -533,10 +610,30 @@ BEGIN {
 		if (!(r in image)) {
 			for (j = 1; j <= nk; j++) {
 				t2 = real[kept[j]]
+				if (substr(t2, 1, length(i18n)) == i18n) continue
 				if (t2 != t && ((t2 SUBSEP t) in cm) && !((t SUBSEP t2) in cm)) { cov = 1; break }
 			}
 		}
-		if (cov) continue
+		covered[k] = cov
+		if (!cov) isrow[t] = 1
+	}
+	for (k = 1; k <= nk; k++) {
+		r = kept[k]
+		t = real[r]
+		if (covered[k] || substr(t, 1, length(i18n)) != i18n) continue
+		curmode = (r in image) ? "baked" : "restore"
+		skiptop = 1
+		start_root(t)
+		walk(t, 1)
+		skiptop = 0
+		pout[r] = dout
+		pcnt[r] = ncl
+		tot_i[r] = (t in isize) ? isize[t] + si : "unknown"
+		tot_s[r] = (t in fsize) ? fsize[t] + ss : "unknown"
+	}
+	for (k = 1; k <= nk; k++) {
+		r = kept[k]
+		if (covered[k]) continue
 		printf "P\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n", r, ((r in image) ? "baked" : "restore"), num(tot_i[r]), ((r in prof) ? "yes" : "no"), ((r in src) ? src[r] : "third-party"), pcnt[r], num(tot_s[r])
 		printf "%s", pout[r]
 	}
@@ -644,7 +741,7 @@ now() { printf '%s\n' "${OU_NOW:-$(date +%s)}"; }
 cache_key() {
 	local f
 	{
-		for f in "$INSTALLED" "$ROM_DB" "$WORLD" "$PROFILE" "$ROOT/etc/config/openwrt-upgrade" "$ROOT/etc/openwrt_release" \
+		for f in "$INSTALLED" "$ROM_DB" "$WORLD" "$PROFILE" "$IMAGE_LIST_BUILTIN" "$IMAGE_LIST_USER" "$ROOT/etc/config/openwrt-upgrade" "$ROOT/etc/openwrt_release" \
 			"$ROOT/etc/apk/repositories.d"/*.list "$HOOKS_BUILTIN"/* "$HOOKS_USER"/*; do
 			[ -f "$f" ] || continue
 			printf '%s %s %s\n' "$f" "$(date -r "$f" +%s)" "$(wc -c < "$f" | tr -d ' ')"
@@ -1093,6 +1190,15 @@ release_name() {
 	sed -n "s/^DISTRIB_DESCRIPTION='\(.*\)'$/\1/p" "$ROOT/etc/openwrt_release" 2> /dev/null || :
 }
 
+# status_counts: image_count (packages in the image: required, chosen and from hooks) and
+# reinstall_count (profile packages installed again after the flash), taken from the analysis cache
+# so that status stays cheap. Nothing is printed when the cache is cold; the view then runs the analysis.
+status_counts() {
+	local out
+	out=$(cache_read analyze "$(cache_key)") || return 0
+	printf '%s\n' "$out" | awk -F '\t' '$1 == "P" { if ($3 == "baked") i++; else if ($5 == "yes") r++ } END { printf "image_count=%d\nreinstall_count=%d\n", i, r }'
+}
+
 cmd_status() {
 	printf 'phase=%s\n' "$(phase)"
 	printf 'release=%s\n' "$(current_release)"
@@ -1101,6 +1207,8 @@ cmd_status() {
 	printf 'baked=%s\n' "$(uci -q get openwrt-upgrade.main.image_package 2> /dev/null | wc -w | tr -d ' ')"
 	printf 'capacity=%s\n' "$(flash_capacity)"
 	printf 'check_on_open=%s\n' "$(setting check_on_open 1)"
+	printf 'size_check=%s\n' "$(num_setting size_check 1)"
+	status_counts
 	printf 'packages=%s\n' "$(if [ -f "$PROFILE" ]; then wc -l < "$PROFILE" | tr -d ' '; else printf 0; fi)"
 	printf 'autosave=%s\n' "$(setting autosave 1)"
 	printf 'target_version=%s\n' "$(cat "$TARGET_FILE" 2>/dev/null || :)"
@@ -1108,6 +1216,8 @@ cmd_status() {
 	printf 'backup_id=%s\n' "$(cat "$BACKUP_FILE" 2>/dev/null || :)"
 	printf 'result=%s\n' "$(cat "$RESULT" 2>/dev/null || :)"
 	printf 'warnings=%s\n' "$(if [ -f "$WARNINGS" ]; then wc -l < "$WARNINGS" | tr -d ' '; else printf 0; fi)"
+	# Packages of the last restore that could not be installed (retry installs them again).
+	printf 'failed_packages=%s\n' "$(if [ -f "$WARNINGS" ]; then awk '/^(cannot install |skipped [A-Za-z0-9][^ ]*: )/ { n++ } END { print n + 0 }' "$WARNINGS"; else printf 0; fi)"
 }
 
 cmd_packages() {
@@ -1156,12 +1266,15 @@ cmd_image() {
 		remove)
 			uci -q del_list "openwrt-upgrade.main.image_package=$pkg" || :
 			uci commit openwrt-upgrade
+			#!NOTE: a required package (hook or image list) stays baked; the lock is enforced in the view only.
 			;;
 		*) die 2 'usage: openwrt-upgrade image add|remove <package>' ;;
 	esac
 }
 
-# analyze_build <image set>: the output of analyze without the cache line.
+# analyze_build <image set> [required file]: the output of analyze without the cache line.
+# R rows (tab separated): a package that is baked because it is required, and why ("list" for the
+# image lists, "hook:<name>" for a hook).
 # P rows (tab separated): name, baked|restore, size (the package and its dependencies, installed
 # bytes or unknown), in profile yes|no, source official|third-party, number of dependencies, size
 # of the package files. D rows (the tree under the P row before them): top-level package, depth,
@@ -1174,6 +1287,7 @@ analyze_build() {
 	cat "$tmp/profile" "$tmp/image" | LC_ALL=C sort -u > "$tmp/rows"
 	stock_set "$tmp/stock" "$tmp/profile"
 	STOCK_FILE=$tmp/stock
+	if [ -n "${2-}" ]; then awk -F '\t' 'NF >= 2 { print "R\t" $1 "\t" $2 }' "$2"; fi
 	awk -v db="$INSTALLED" -v rowsf="$tmp/rows" "$AWK_GRAPH$AWK_RESOLVE" > "$tmp/real"
 	: > "$tmp/src"
 	while IFS="	" read -r name real || [ -n "$name" ]; do
@@ -1181,7 +1295,7 @@ analyze_build() {
 		printf '%s\t%s\n' "$name" "$source" >> "$tmp/src"
 	done < "$tmp/real"
 	awk -v db="$INSTALLED" -v rowsf="$tmp/rows" -v stockf="$tmp/stock" -v imagef="$tmp/image" -v proff="$tmp/profile" \
-		-v srcf="$tmp/src" "$AWK_GRAPH$AWK_ROWS"
+		-v srcf="$tmp/src" -v i18n="$I18N_PREFIX" "$AWK_GRAPH$AWK_ROWS"
 	printf 'stock_source=%s\n' "$STOCK_KIND"
 	size_collect "$1"
 	STOCK_FILE=
@@ -1195,7 +1309,7 @@ STOCK_FILE=
 # analyze [--refresh]: the result is cached (see "analysis cache"); --refresh recomputes it.
 # The last line says cache=hit or cache=miss.
 cmd_analyze() {
-	local refresh=0 key image body
+	local refresh=0 key image body req
 	case ${1-} in
 		'') ;;
 		--refresh) refresh=1 ;;
@@ -1208,9 +1322,11 @@ cmd_analyze() {
 		printf 'cache=hit\n'
 		return 0
 	fi
-	image=$(image_packages) || die 1 'cannot collect the image packages'
+	req=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	image=$(image_packages "$req") || { rm -f "$req"; die 1 'cannot collect the image packages'; }
 	body=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
-	analyze_build "$image" > "$body"
+	analyze_build "$image" "$req" > "$body"
+	rm -f "$req"
 	# A degraded (offline) stock set is not cached: the next call retries the download.
 	[ "$STOCK_KIND" = image ] || cache_write analyze "$key" "$body"
 	cat "$body"
@@ -1369,6 +1485,8 @@ cmd_init() {
 	normalize_world > "$tmp"
 	cp "$tmp" "$CONFIG/.world.new"
 	mv "$CONFIG/.world.new" "$PREVIOUS"
+	# detect lists the packages installed on top of the stock firmware: the stock rule.
+	write_file "$PROFILE_RULE" stock
 	rm -f "$tmp"
 }
 

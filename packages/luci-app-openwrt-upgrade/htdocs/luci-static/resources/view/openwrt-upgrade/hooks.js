@@ -19,7 +19,7 @@ var TEMPLATE = [
 	'',
 	'case ${1-} in',
 	'\timage-packages)',
-	'\t\t# Print the names of the packages to bake into the image, one per line.',
+	'\t\t# Print the names of the packages to include in the image, one per line.',
 	'\t\t;;',
 	'\tpre-upgrade)',
 	'\t\t# Save the state into "$OU_STATE_DIR". Exit 1 cancels the upgrade.',
@@ -47,7 +47,7 @@ var NAME_RE = /^[0-9][0-9]-[a-z0-9][a-z0-9_-]*$/;
 function sourceText(source) {
 	switch (source) {
 	case 'user':     return _('User');
-	case 'override': return _('Built-in, modified');
+	case 'override': return _('Modified built-in');
 	default:         return _('Built-in');
 	}
 }
@@ -79,7 +79,7 @@ return view.extend({
 		// The editor is a dialog. "file" is the file name; it can be typed only for a new hook.
 		function openEditor(file, text, isNew) {
 			var error = E('div', { 'class': 'alert-message danger', 'style': 'display:none' }, '');
-			var nameInput = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': '60-mine', 'style': 'width:20em', 'value': file });
+			var nameInput = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': '60-mine', 'style': 'width:20em;max-width:100%', 'value': file });
 			var area = E('textarea', {
 				'class': 'cbi-input-textarea',
 				'rows': '22',
@@ -104,7 +104,7 @@ return view.extend({
 						return showError(_('Invalid file name.'));
 					return common.hookSave(name, area.value).then(function (res) {
 						if (res && res.error)
-							return showError(_('The hook was not saved.') + ' ' + common.errorText(res.error));
+							return showError(_('Could not save the hook.') + ' ' + common.errorText(res.error));
 						ui.hideModal();
 						return redraw();
 					});
@@ -118,7 +118,7 @@ return view.extend({
 					E('div', { 'class': 'cbi-value-field' }, [
 						nameInput,
 						isNew ? E('div', { 'class': 'cbi-value-description' },
-							_('Two digits, a dash and a name of lowercase Latin letters, digits, _ and -. The number sets the order of the hooks. Example: 60-mine.')) : ''
+							_('Use two digits, a hyphen, then a name made of lowercase Latin letters, digits, _ and -. The number sets the run order. Example: 60-mine.')) : ''
 					])
 				]),
 				E('div', { 'class': 'cbi-value' }, [
@@ -158,39 +158,39 @@ return view.extend({
 
 		function help() {
 			var events = [
-				[ 'image-packages', _('Before the image is built: print the names of the packages to bake into the image, one per line.') ],
-				[ 'pre-upgrade', _('After the image is downloaded, before the flash: save the state. Exit code 1 cancels the upgrade.') ],
-				[ 'firstboot', _('First boot after the flash. Exit code 3 asks for a reboot.') ],
-				[ 'pre-restore', _('Before the packages are installed again.') ],
-				[ 'post-restore', _('After the packages are installed: restore the state.') ]
+				[ 'image-packages', _('Before the image is built: output package names to include in the image, one per line.') ],
+				[ 'pre-upgrade', _('After the image is downloaded, before flashing: save component data. Exit code 1 cancels the upgrade.') ],
+				[ 'firstboot', _('First boot after flashing. Exit code 3 requests a reboot.') ],
+				[ 'pre-restore', _('Before packages are reinstalled.') ],
+				[ 'post-restore', _('After packages are installed: restore component data.') ]
 			];
 
 			return E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('How hooks work')),
-				E('p', {}, _('A hook is a small shell script that saves and restores the state of one component (for example Docker) around an upgrade.')),
+				E('p', {}, _('A hook is a shell script that saves a component’s data (for example, Docker data) before an upgrade and restores it afterwards.')),
 				E('ul', {}, [
-					E('li', {}, _('Built-in hooks come with the package. Editing one saves your own copy with the same file name, which replaces the built-in hook. "Reset to default" removes your copy.')),
-					E('li', {}, _('Your own hooks are stored in /etc/openwrt-upgrade/hooks.d and survive a flash.')),
-					E('li', {}, _('Deleting a built-in hook disables and hides it. You can bring it back from the list of deleted hooks.')),
-					E('li', {}, _('Hooks run in the order of the number in the file name (NN-name), as: sh <file> <event>.')),
-					E('li', {}, _('To make your own hook, press "Create hook": the editor opens with a template.'))
+					E('li', {}, _('Built-in hooks are included with the package. Editing one saves a user copy with the same file name, which runs in place of the built-in hook. “Reset to default” removes that copy.')),
+					E('li', {}, _('User hooks are stored in /etc/openwrt-upgrade/hooks.d and kept when the router is flashed.')),
+					E('li', {}, _('Deleting a built-in hook disables and hides it. You can restore it from Deleted hooks.')),
+					E('li', {}, _('Hooks run in the order set by the number in the file name (NN-name), using: sh <file> <event>.')),
+					E('li', {}, _('Click “Create hook” to open the editor with a template.'))
 				]),
-				E('table', { 'class': 'table' }, [
+				E('table', { 'class': 'table cbi-section-table ou-table' }, [
 					E('tr', { 'class': 'tr table-titles' }, [
 						E('th', { 'class': 'th' }, _('Event')),
-						E('th', { 'class': 'th' }, _('When it is called'))
+						E('th', { 'class': 'th' }, _('When it runs'))
 					])
 				].concat(events.map(function (e) {
 					return E('tr', { 'class': 'tr' }, [
-						E('td', { 'class': 'td' }, E('code', {}, e[0])),
-						E('td', { 'class': 'td' }, e[1])
+						E('td', { 'class': 'td', 'data-title': _('Event') }, E('code', {}, e[0])),
+						E('td', { 'class': 'td', 'data-title': _('When it runs') }, e[1])
 					]);
 				}))),
 				E('ul', {}, [
-					E('li', {}, _('Exit codes: 0 - success, 1 - failure, 3 - a reboot is needed (firstboot only), 75 - try again later.')),
-					E('li', {}, _('A hook must exit with 0 on an event it does not handle.')),
-					E('li', {}, _('Environment variables: OU_EVENT, OU_STATE_DIR (a private directory of the hook), OU_FROM_RELEASE, OU_TO_RELEASE, OU_BACKUP_ID, OU_ROOT.')),
-					E('li', {}, _('A line that starts with "warning:" is shown as a warning in the log.'))
+					E('li', {}, _('Exit codes: 0 — success; 1 — failure; 3 — reboot required (firstboot only); 75 — retry later.')),
+					E('li', {}, _('For events it does not handle, a hook must exit with code 0.')),
+					E('li', {}, _('Environment variables: OU_EVENT, OU_STATE_DIR (this hook’s data directory), OU_FROM_RELEASE, OU_TO_RELEASE, OU_BACKUP_ID, OU_ROOT.')),
+					E('li', {}, _('Lines starting with “warning:” appear as warnings in the log.'))
 				])
 			]);
 		}
@@ -204,7 +204,7 @@ return view.extend({
 					E('button', {
 						'class': 'btn cbi-button cbi-button-action',
 						'click': ui.createHandlerFn(this, function () { return edit(h); })
-					}, _('Edit')), ' '
+					}, _('Edit'))
 				];
 				toggle.checked = h.enabled;
 				toggle.addEventListener('change', ui.createHandlerFn(this, function () {
@@ -214,30 +214,30 @@ return view.extend({
 					actions.push(E('button', {
 						'class': 'btn cbi-button',
 						'click': ui.createHandlerFn(this, function () {
-							ask(_('Reset to default'), _('Reset the hook %s to the built-in text? Your changes are lost.').format(h.name),
+							ask(_('Reset to default'), _('Reset hook %s to the built-in version? Your changes will be discarded.').format(h.name),
 								_('Reset to default'), function () { return common.hookRestore(h.name); });
 						})
-					}, _('Reset to default')), ' ');
+					}, _('Reset to default')));
 				actions.push(E('button', {
 					'class': 'btn cbi-button cbi-button-remove',
 					'click': ui.createHandlerFn(this, function () {
 						var text = h.source == 'user'
-							? _('Delete the hook %s? The file is removed.').format(h.name)
-							: _('Delete the built-in hook %s? It is disabled and hidden, and your changes to it are discarded. You can restore it later.').format(h.name);
+							? _('Delete hook %s? Its file will be removed.').format(h.name)
+							: _('Delete built-in hook %s? It will be disabled and hidden, and your changes will be discarded. You can restore it later.').format(h.name);
 						ask(_('Delete hook'), text, _('Delete'), function () { return common.hookDelete(h.name); });
 					})
 				}, _('Delete')));
 				return E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td' }, h.name),
-					E('td', { 'class': 'td' }, sourceText(h.source)),
-					E('td', { 'class': 'td' }, toggle),
-					E('td', { 'class': 'td' }, h.last || ''),
-					E('td', { 'class': 'td' }, actions)
+					E('td', { 'class': 'td', 'data-title': _('Name') }, h.name),
+					E('td', { 'class': 'td', 'data-title': _('Source') }, sourceText(h.source)),
+					E('td', { 'class': 'td', 'data-title': _('Enabled') }, toggle),
+					E('td', { 'class': 'td', 'data-title': _('Last result') }, h.last || ''),
+					E('td', { 'class': 'td', 'data-title': '' }, E('div', { 'class': 'ou-actions' }, actions))
 				]);
 			});
 
 			var parts = [
-				active.length ? E('table', { 'class': 'table' }, [
+				active.length ? E('table', { 'class': 'table cbi-section-table ou-table' }, [
 					E('tr', { 'class': 'tr table-titles' }, [
 						E('th', { 'class': 'th' }, _('Name')),
 						E('th', { 'class': 'th' }, _('Source')),
@@ -245,8 +245,8 @@ return view.extend({
 						E('th', { 'class': 'th' }, _('Last result')),
 						E('th', { 'class': 'th' }, '')
 					])
-				].concat(rows)) : E('p', {}, E('em', {}, _('There are no hooks.'))),
-				E('div', { 'class': 'cbi-page-actions' }, E('button', {
+				].concat(rows)) : E('p', {}, E('em', {}, _('No hooks available.'))),
+				E('div', { 'class': 'cbi-section-create ou-actions' }, E('button', {
 					'class': 'btn cbi-button cbi-button-add',
 					'click': ui.createHandlerFn(this, function () { openEditor('', TEMPLATE, true); })
 				}, _('Create hook')))
@@ -255,10 +255,10 @@ return view.extend({
 			if (deleted.length)
 				parts.push(E('details', { 'class': 'cbi-section' }, [
 					E('summary', {}, _('Deleted hooks') + ' (' + deleted.length + ')'),
-					E('table', { 'class': 'table' }, deleted.map(function (h) {
+					E('table', { 'class': 'table cbi-section-table ou-table' }, deleted.map(function (h) {
 						return E('tr', { 'class': 'tr' }, [
-							E('td', { 'class': 'td' }, h.name),
-							E('td', { 'class': 'td' }, E('button', {
+							E('td', { 'class': 'td', 'data-title': _('Name') }, h.name),
+							E('td', { 'class': 'td', 'data-title': '' }, E('button', {
 								'class': 'btn cbi-button cbi-button-action',
 								'click': ui.createHandlerFn(this, function () { return common.hookRestore(h.name).then(failure); })
 							}, _('Restore')))
@@ -273,9 +273,13 @@ return view.extend({
 		draw((data && data.hooks) || []);
 
 		return E('div', { 'class': 'cbi-map' }, [
+			E('style', {}, common.CSS),
 			E('h2', {}, _('Hooks')),
 			help(),
-			content
+			E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, _('Installed hooks')),
+				E('div', { 'class': 'cbi-section-node' }, content)
+			])
 		]);
 	}
 });

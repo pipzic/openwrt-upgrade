@@ -9,7 +9,7 @@
 		},
 		"write": {
 			"ubus": {
-				"openwrt-upgrade": [ "package_add", "package_remove", "image_set", "hook_save", "hook_delete", "hook_restore", "hook_enable", "upgrade", "retry", "resume" ]
+				"openwrt-upgrade": [ "package_add", "package_remove", "image_set", "packages_apply", "hook_save", "hook_delete", "hook_restore", "hook_enable", "upgrade", "retry", "resume" ]
 			},
 			"uci": [ "openwrt-upgrade" ]
 		}

@@ -4,53 +4,47 @@ msgstr ""
 "Language: ru\n"
 "Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
 
-msgid "\"Test build\" runs steps 1 and 2 only and flashes nothing."
-msgstr "«Пробная сборка» выполняет только шаги 1 и 2 и ничего не прошивает."
+msgid "%s (new release branch)"
+msgstr "%s (новая ветка выпусков)"
 
-msgid "%s (new series)"
-msgstr "%s (новая серия)"
+msgid "%s is already in the profile."
+msgstr "Пакет %s уже есть в профиле."
 
 msgid "%s MiB"
 msgstr "%s МиБ"
 
-msgid "A hook is a small shell script that saves and restores the state of one component (for example Docker) around an upgrade."
-msgstr "Хук — небольшой скрипт оболочки, который сохраняет и восстанавливает состояние одного компонента (например, Docker) при обновлении."
-
-msgid "A hook must exit with 0 on an event it does not handle."
-msgstr "Хук должен завершаться с кодом 0 на событие, которое он не обрабатывает."
-
-msgid "A line that starts with \"warning:\" is shown as a warning in the log."
-msgstr "Строка, начинающаяся с «warning:», показывается в журнале как предупреждение."
+msgid "A hook is a shell script that saves a component’s data (for example, Docker data) before an upgrade and restores it afterwards."
+msgstr "Хук — скрипт оболочки, который сохраняет данные компонента (например, Docker) перед обновлением и восстанавливает их после него."
 
 msgid "Add to profile"
 msgstr "Добавить в профиль"
 
-msgid "After the image is downloaded, before the flash: save the state. Exit code 1 cancels the upgrade."
-msgstr "После загрузки образа, до прошивки: сохраните состояние. Код выхода 1 отменяет обновление."
+msgid "After packages are installed: restore component data."
+msgstr "После установки пакетов: восстановите данные компонента."
 
-msgid "After the packages are installed: restore the state."
-msgstr "После установки пакетов: восстановите состояние."
+msgid "After reboot, %d packages are reinstalled from repositories, and hooks restore component data. See the log for results."
+msgstr "После перезагрузки пакеты будут установлены заново из репозиториев, а хуки восстановят данные компонентов. Пакетов к установке: %d. Результат — в журнале."
 
-msgid "After the reboot %d packages are reinstalled from the repositories and the hooks restore their data. The log shows the result."
-msgstr "После перезагрузки из репозиториев восстанавливаются пакеты (%d), а хуки восстанавливают свои данные. Результат виден в журнале."
+msgid "After the image is downloaded, before flashing: save component data. Exit code 1 cancels the upgrade."
+msgstr "После загрузки образа, перед прошивкой: сохраните данные компонента. Код выхода 1 отменяет обновление."
 
-msgid "An image of OpenWrt %s is built with %d packages baked in."
-msgstr "Собирается образ OpenWrt %s, в который вшито пакетов: %d."
+msgid "An OpenWrt %s image is built with the selected packages (%d)."
+msgstr "Собирается образ OpenWrt %s с выбранными пакетами (%d)."
 
-msgid "An upgrade is in progress or has not finished; only checking for updates is possible."
-msgstr "Обновление идёт или не завершено; доступна только проверка наличия обновлений."
+msgid "An upgrade is running or unfinished. You can only check for updates."
+msgstr "Обновление выполняется или ещё не завершено. Доступна только проверка наличия обновлений."
 
-msgid "An upgrade is in progress or is waiting for the first boot."
-msgstr "Обновление идёт или ждёт первой загрузки."
+msgid "An upgrade is running or waiting for the first boot."
+msgstr "Выполняется обновление или ожидается первая загрузка после прошивки."
 
-msgid "An upgrade is in progress; retrying is disabled."
-msgstr "Идёт обновление; повтор отключён."
+msgid "Analyzing packages…"
+msgstr "Анализ пакетов…"
 
-msgid "Analyzing the packages..."
-msgstr "Анализ пакетов..."
+msgid "Another operation is running. Wait for it to finish, then try again."
+msgstr "Другая операция ещё выполняется. Дождитесь её завершения и повторите попытку."
 
-msgid "Another operation is still running. Try again when it finishes."
-msgstr "Другая операция ещё выполняется. Повторите, когда она завершится."
+msgid "Applying changes…"
+msgstr "Применение изменений…"
 
 msgid "Available"
 msgstr "Доступно"
@@ -58,23 +52,20 @@ msgstr "Доступно"
 msgid "Available: "
 msgstr "Доступно: "
 
-msgid "Bake into image"
-msgstr "Вшить в образ"
-
-msgid "Before the image is built: print the names of the packages to bake into the image, one per line."
-msgstr "Перед сборкой образа: выведите имена пакетов, которые нужно вшить в образ, по одному в строке."
-
-msgid "Before the packages are installed again."
+msgid "Before packages are reinstalled."
 msgstr "Перед повторной установкой пакетов."
+
+msgid "Before the image is built: output package names to include in the image, one per line."
+msgstr "Перед сборкой образа: выведите имена пакетов для включения в образ, по одному в строке."
+
+msgid "Block flashing if the image does not fit"
+msgstr "Не прошивать образ, если для него недостаточно места"
 
 msgid "Built-in"
 msgstr "Встроенный"
 
-msgid "Built-in hooks come with the package. Editing one saves your own copy with the same file name, which replaces the built-in hook. \"Reset to default\" removes your copy."
-msgstr "Встроенные хуки поставляются с пакетом. При изменении такого хука сохраняется ваша копия с тем же именем файла, которая заменяет встроенный хук. «Сбросить к встроенному» удаляет вашу копию."
-
-msgid "Built-in, modified"
-msgstr "Встроенный, изменён"
+msgid "Built-in hooks are included with the package. Editing one saves a user copy with the same file name, which runs in place of the built-in hook. “Reset to default” removes that copy."
+msgstr "Встроенные хуки входят в состав пакета. При редактировании создаётся пользовательская копия с тем же именем файла. Она запускается вместо встроенного хука. Кнопка «Сбросить» удаляет эту копию."
 
 msgid "Cancel"
 msgstr "Отмена"
@@ -83,22 +74,31 @@ msgid "Check again"
 msgstr "Проверить снова"
 
 msgid "Check for updates"
-msgstr "Проверить обновления"
+msgstr "Проверить наличие обновлений"
 
 msgid "Check for updates when the page opens"
-msgstr "Проверять обновления при открытии страницы"
+msgstr "Проверять наличие обновлений при открытии страницы"
 
 msgid "Checking for updates…"
-msgstr "Проверка обновлений…"
+msgstr "Проверка наличия обновлений…"
 
 msgid "Choose packages"
 msgstr "Выбрать пакеты"
+
+msgid "Click “Check for updates” to look for a newer version."
+msgstr "Нажмите «Проверить наличие обновлений», чтобы узнать, есть ли новая версия."
+
+msgid "Click “Create hook” to open the editor with a template."
+msgstr "Нажмите «Создать хук», чтобы открыть редактор с шаблоном."
 
 msgid "Close"
 msgstr "Закрыть"
 
 msgid "Could not check for updates: %s"
-msgstr "Не удалось проверить обновления: %s"
+msgstr "Не удалось проверить наличие обновлений: %s"
+
+msgid "Could not save the hook."
+msgstr "Не удалось сохранить хук."
 
 msgid "Create hook"
 msgstr "Создать хук"
@@ -106,29 +106,29 @@ msgstr "Создать хук"
 msgid "Delete"
 msgstr "Удалить"
 
+msgid "Delete built-in hook %s? It will be disabled and hidden, and your changes will be discarded. You can restore it later."
+msgstr "Удалить встроенный хук %s? Он будет отключён и скрыт, а ваши изменения будут удалены. Позже хук можно восстановить."
+
 msgid "Delete hook"
 msgstr "Удаление хука"
 
-msgid "Delete the built-in hook %s? It is disabled and hidden, and your changes to it are discarded. You can restore it later."
-msgstr "Удалить встроенный хук %s? Он будет отключён и скрыт, а ваши изменения в нём будут отброшены. Позже его можно вернуть."
-
-msgid "Delete the hook %s? The file is removed."
-msgstr "Удалить хук %s? Файл будет удалён."
+msgid "Delete hook %s? Its file will be removed."
+msgstr "Удалить хук %s? Его файл будет удалён."
 
 msgid "Deleted hooks"
 msgstr "Удалённые хуки"
 
-msgid "Deleting a built-in hook disables and hides it. You can bring it back from the list of deleted hooks."
-msgstr "Удалённый встроенный хук отключается и скрывается. Его можно вернуть из списка удалённых хуков."
+msgid "Deleting a built-in hook disables and hides it. You can restore it from Deleted hooks."
+msgstr "При удалении встроенный хук отключается и скрывается. Его можно восстановить в разделе «Удалённые хуки»."
 
 msgid "Dependencies"
 msgstr "Зависимости"
 
-msgid "Dependencies of a package are listed under it. Tick \"Show dependencies\" to see them."
-msgstr "Зависимости пакета перечислены под ним. Чтобы их увидеть, отметьте «Показать зависимости»."
+msgid "Details of the last upgrade and package reinstallation."
+msgstr "Подробности последнего обновления и повторной установки пакетов."
 
-msgid "Directories moved as they are"
-msgstr "Каталоги, переносимые как есть"
+msgid "Directories to move unchanged"
+msgstr "Каталоги для переноса без изменений"
 
 msgid "Edit"
 msgstr "Изменить"
@@ -139,20 +139,23 @@ msgstr "Изменение хука %s"
 msgid "Enabled"
 msgstr "Включён"
 
+msgid "enough"
+msgstr "достаточно"
+
 msgid "Enter an absolute path"
 msgstr "Введите абсолютный путь"
 
-msgid "Environment variables: OU_EVENT, OU_STATE_DIR (a private directory of the hook), OU_FROM_RELEASE, OU_TO_RELEASE, OU_BACKUP_ID, OU_ROOT."
-msgstr "Переменные окружения: OU_EVENT, OU_STATE_DIR (собственный каталог хука), OU_FROM_RELEASE, OU_TO_RELEASE, OU_BACKUP_ID, OU_ROOT."
+msgid "Environment variables: OU_EVENT, OU_STATE_DIR (this hook’s data directory), OU_FROM_RELEASE, OU_TO_RELEASE, OU_BACKUP_ID, OU_ROOT."
+msgstr "Переменные окружения: OU_EVENT, OU_STATE_DIR (каталог данных хука), OU_FROM_RELEASE, OU_TO_RELEASE, OU_BACKUP_ID, OU_ROOT."
 
-msgid "Estimated image size: %s of %s flash capacity."
-msgstr "Расчётный размер образа: %s из %s ёмкости флеш-памяти."
+msgid "Estimated image size: %s. Flash space for the image: %s."
+msgstr "Расчётный размер образа: %s. Место во флеш-памяти для образа: %s."
 
 msgid "Event"
 msgstr "Событие"
 
-msgid "Exit codes: 0 - success, 1 - failure, 3 - a reboot is needed (firstboot only), 75 - try again later."
-msgstr "Коды выхода: 0 — успех, 1 — сбой, 3 — нужна перезагрузка (только firstboot), 75 — повторить позже."
+msgid "Exit codes: 0 — success; 1 — failure; 3 — reboot required (firstboot only); 75 — retry later."
+msgstr "Коды выхода: 0 — успешно; 1 — ошибка; 3 — требуется перезагрузка (только firstboot); 75 — повторить позже."
 
 msgid "External overlay disk"
 msgstr "Внешний диск для overlay"
@@ -163,50 +166,41 @@ msgstr "Имя файла"
 msgid "Firmware"
 msgstr "Прошивка"
 
-msgid "Firmware Upgrade"
+msgid "Firmware upgrade"
 msgstr "Обновление прошивки"
 
-msgid "First boot after the flash. Exit code 3 asks for a reboot."
+msgid "First boot after flashing. Exit code 3 requests a reboot."
 msgstr "Первая загрузка после прошивки. Код выхода 3 запрашивает перезагрузку."
 
-msgid "Fits the flash"
-msgstr "Помещается во флеш-память"
+msgid "Fits in flash"
+msgstr "Поместится во флеш-памяти"
 
-msgid "Flash capacity"
-msgstr "Ёмкость флеш-памяти"
+msgid "Flash space for the image"
+msgstr "Место во флеш-памяти для образа"
 
-msgid "Free memory"
-msgstr "Свободная память"
+msgid "Flash space for the image is unknown, so the flash size check is skipped. There must be enough RAM to download the image; if RAM cannot be read, that check is skipped too."
+msgstr "Место во флеш-памяти для образа неизвестно, поэтому проверка размера по флеш-памяти пропускается. Для загрузки образа должно хватать оперативной памяти; если её объём прочитать нельзя, эта проверка тоже пропускается."
 
-msgid "Green rows are baked into the image."
-msgstr "Зелёные строки вшиты в образ."
+msgid "For events it does not handle, a hook must exit with code 0."
+msgstr "Если хук не обрабатывает событие, он должен завершиться с кодом 0."
 
 msgid "Hook time limit (seconds)"
-msgstr "Лимит времени хука (секунды)"
+msgstr "Время на выполнение хука (секунды)"
 
 msgid "Hooks"
 msgstr "Хуки"
 
-msgid "Hooks run in the order of the number in the file name (NN-name), as: sh <file> <event>."
-msgstr "Хуки запускаются по порядку номера в имени файла (NN-имя) командой sh <файл> <событие>."
-
-msgid "Hooks save their data: %s."
-msgstr "Хуки сохраняют свои данные: %s."
+msgid "Hooks run in the order set by the number in the file name (NN-name), using: sh <file> <event>."
+msgstr "Хуки запускаются в порядке номеров в именах файлов (NN-name), командой sh <file> <event>."
 
 msgid "How hooks work"
 msgstr "Как работают хуки"
 
-msgid "How long one hook may run. Default: 600."
-msgstr "Сколько может работать один хук. По умолчанию: 600."
+msgid "If disabled, an image that exceeds the flash space available for it produces only a warning."
+msgstr "Если отключено, превышение доступного для образа места во флеш-памяти вызывает только предупреждение."
 
-msgid "How many times a hook that asks to try again later is retried. Default: 10."
-msgstr "Сколько раз повторяется хук, который просит повторить позже. По умолчанию: 10."
-
-msgid "If disabled, an image larger than the flash capacity only produces a warning."
-msgstr "Если выключено, образ больше ёмкости флеш-памяти вызывает только предупреждение."
-
-msgid "Image ready, the router is being flashed"
-msgstr "Образ готов, идёт прошивка"
+msgid "Image ready. Flashing the router"
+msgstr "Образ готов. Выполняется прошивка роутера"
 
 msgid "Image size"
 msgstr "Размер образа"
@@ -214,29 +208,44 @@ msgstr "Размер образа"
 msgid "In profile"
 msgstr "В профиле"
 
+msgid "Include in image"
+msgstr "Включить в образ"
+
 msgid "Installed"
 msgstr "Установлено"
 
-msgid "Installed size of the packages restored after the flash: %s."
-msgstr "Размер после установки пакетов, восстанавливаемых после прошивки: %s."
+msgid "Installed hooks"
+msgstr "Установленные хуки"
 
-msgid "Installing the missing packages"
+msgid "Installed size, including all dependencies."
+msgstr "Размер после установки, включая все зависимости."
+
+msgid "Installing missing packages"
 msgstr "Установка недостающих пакетов"
 
 msgid "Invalid file name."
 msgstr "Недопустимое имя файла."
 
 msgid "Invalid input."
-msgstr "Некорректный ввод."
+msgstr "Некорректные данные."
+
+msgid "Invalid package name."
+msgstr "Недопустимое имя пакета."
 
 msgid "Last result"
 msgstr "Последний результат"
 
-msgid "Last upgrade: %s → %s, finished with warnings (see the Log page)"
-msgstr "Последнее обновление: %s → %s, завершено с предупреждениями (см. страницу «Журнал»)"
+msgid "Last upgrade"
+msgstr "Последнее обновление"
 
-msgid "Last upgrade: %s → %s, finished without problems"
-msgstr "Последнее обновление: %s → %s, завершено без проблем"
+msgid "Last upgrade: %s → %s, completed with warnings."
+msgstr "Последнее обновление: %s → %s. Завершено с предупреждениями."
+
+msgid "Last upgrade: %s → %s, completed."
+msgstr "Последнее обновление: %s → %s. Завершено."
+
+msgid "Lines starting with “warning:” appear as warnings in the log."
+msgstr "Строки, начинающиеся с «warning:», отображаются в журнале как предупреждения."
 
 msgid "Log"
 msgstr "Журнал"
@@ -244,26 +253,50 @@ msgstr "Журнал"
 msgid "Main settings"
 msgstr "Основные настройки"
 
+msgid "Maximum number of retries when a hook requests another attempt. Default: 10."
+msgstr "Максимальное число повторов, если хук запрашивает повторный запуск. По умолчанию: 10."
+
+msgid "Maximum run time for each hook. Default: 600."
+msgstr "Максимальное время выполнения одного хука. По умолчанию: 600."
+
+msgid "Modified built-in"
+msgstr "Встроенный, с изменениями"
+
 msgid "Name"
 msgstr "Имя"
 
-msgid "No hooks are enabled, so no hook saves anything."
-msgstr "Хуки не включены, поэтому ничего не сохраняется."
+msgid "no"
+msgstr "нет"
 
-msgid "No upgrade in progress"
-msgstr "Обновление не выполняется"
+msgid "No hooks are enabled, so they will not save component data."
+msgstr "Хуки отключены и не будут сохранять данные компонентов."
+
+msgid "No hooks available."
+msgstr "Хуков нет."
+
+msgid "No result was received from the router."
+msgstr "Не удалось получить результат от роутера."
 
 msgid "No warnings."
 msgstr "Предупреждений нет."
 
+msgid "not checked"
+msgstr "не проверено"
+
+msgid "Not enough space for the image."
+msgstr "Недостаточно места для образа."
+
 msgid "Official"
 msgstr "Официальный"
 
-msgid "Only official packages can be baked into the image."
-msgstr "В образ можно вшить только официальные пакеты."
+msgid "Only official packages can be included in the image."
+msgstr "В образ можно включить только официальные пакеты."
 
-msgid "OpenWrt %s will be installed. This is what happens:"
-msgstr "Будет установлена OpenWrt %s. Что произойдёт:"
+msgid "Opening the Status page checks for newer firmware. Results are cached for 15 minutes. No firmware image is built or downloaded."
+msgstr "При открытии страницы «Состояние» проверяется наличие новой версии прошивки. Результат сохраняется на 15 минут. Образ прошивки не собирается и не загружается."
+
+msgid "OpenWrt %s will be installed. Here are the steps:"
+msgstr "Будет установлена версия OpenWrt %s. Порядок обновления:"
 
 msgid "Package"
 msgstr "Пакет"
@@ -271,14 +304,17 @@ msgstr "Пакет"
 msgid "Packages"
 msgstr "Пакеты"
 
-msgid "Packages of the profile are installed again after the upgrade. A package with \"Bake into image\" ticked is built into the new firmware instead, together with its dependencies."
-msgstr "Пакеты профиля устанавливаются заново после обновления. Пакет с отметкой «Вшить в образ» вместо этого встраивается в новую прошивку вместе со своими зависимостями."
+msgid "Packages in the profile are reinstalled after flashing. Select “Include in image” to include a package and its dependencies in the firmware image instead."
+msgstr "Пакеты из профиля устанавливаются заново после прошивки. Отметьте «Включить в образ», чтобы пакет и его зависимости сразу вошли в образ прошивки."
 
-msgid "Press \"Check for updates\" to look for a newer version."
-msgstr "Нажмите «Проверить обновления», чтобы найти новую версию."
+msgid "Packages that could not be installed: %d."
+msgstr "Не удалось установить пакеты: %d."
+
+msgid "RAM check"
+msgstr "Проверка оперативной памяти"
 
 msgid "Rebooting to finish preparing the disk"
-msgstr "Перезагрузка для подготовки диска"
+msgstr "Перезагрузка для завершения подготовки диска"
 
 msgid "Recalculate"
 msgstr "Пересчитать"
@@ -289,44 +325,56 @@ msgstr "Пересчитать список сейчас."
 msgid "Refresh"
 msgstr "Обновить"
 
-msgid "Refuse an image that does not fit"
-msgstr "Отклонять образ, который не помещается"
-
 msgid "Reinstall the current version (%s) instead"
-msgstr "Вместо этого переустановить текущую версию (%s)"
+msgstr "Переустановить текущую версию (%s)"
+
+msgid "Reinstalling packages after flashing"
+msgstr "Повторная установка пакетов после прошивки"
 
 msgid "Remove from profile"
 msgstr "Убрать из профиля"
 
-msgid "Reset the hook %s to the built-in text? Your changes are lost."
-msgstr "Сбросить хук %s к встроенному тексту? Ваши изменения будут потеряны."
+msgid "Required"
+msgstr "Обязательный"
+
+msgid "Required by hook %s"
+msgstr "Обязательный пакет для хука %s"
+
+msgid "Required: listed for inclusion in the image"
+msgstr "Обязательный пакет из списка для включения в образ"
+
+msgid "Reset hook %s to the built-in version? Your changes will be discarded."
+msgstr "Вернуть исходную версию встроенного хука %s? Ваши изменения будут удалены."
 
 msgid "Reset to default"
-msgstr "Сбросить к встроенному"
+msgstr "Сбросить"
 
 msgid "Restore"
-msgstr "Вернуть"
-
-msgid "Restoring packages after the flash"
-msgstr "Восстановление пакетов после прошивки"
+msgstr "Восстановить"
 
 msgid "Resume"
 msgstr "Продолжить"
 
 msgid "Retry limit"
-msgstr "Лимит повторов"
+msgstr "Максимальное число повторов"
 
-msgid "Retry missing packages"
-msgstr "Повторить установку недостающих пакетов"
-
-msgid "Room kept for the new overlay (KiB)"
-msgstr "Запас для нового overlay (КиБ)"
+msgid "Retry package installation"
+msgstr "Повторить установку пакетов"
 
 msgid "Save"
 msgstr "Сохранить"
 
+msgid "Save or reset your changes first."
+msgstr "Сначала сохраните или сбросьте изменения."
+
 msgid "Save the package profile automatically"
-msgstr "Сохранять профиль пакетов автоматически"
+msgstr "Автоматически сохранять профиль пакетов"
+
+msgid "Save your changes before including this package in the image."
+msgstr "Сохраните изменения, чтобы включить этот пакет в образ."
+
+msgid "Saving"
+msgstr "Сохранение"
 
 msgid "Script"
 msgstr "Скрипт"
@@ -343,92 +391,101 @@ msgstr "Размер"
 msgid "Source"
 msgstr "Источник"
 
+msgid "Space needed for packages reinstalled after flashing: %s."
+msgstr "Место для пакетов, устанавливаемых заново после прошивки: %s."
+
+msgid "Space reserved for the new overlay (KiB)"
+msgstr "Резерв места для нового overlay (КиБ)"
+
 msgid "Status"
 msgstr "Состояние"
 
-msgid "Stopped after the flash: a first-boot step failed. Fix it and press Resume"
-msgstr "Остановлено после прошивки: ошибка шага первой загрузки. Исправьте и нажмите «Продолжить»"
-
-msgid "Subtracted from the flash capacity when the image size is checked. Default: 2048."
-msgstr "Вычитается из ёмкости флеш-памяти при проверке размера образа. По умолчанию: 2048."
-
 msgid "Target version"
-msgstr "Целевая версия"
+msgstr "Версия для установки"
 
 msgid "Test build"
 msgstr "Пробная сборка"
 
-msgid "The Status page looks for a newer firmware every time it is opened (the answer is kept for 15 minutes). Nothing is built or downloaded."
-msgstr "Страница «Состояние» ищет новую прошивку при каждом открытии (ответ хранится 15 минут). Ничего не собирается и не скачивается."
+msgid "The image is too large for flash. Clear “Include in image” for some packages so they are reinstalled after flashing."
+msgstr "Образ не помещается во флеш-памяти. Снимите отметку «Включить в образ» у части пакетов, чтобы они устанавливались заново после прошивки."
 
-msgid "The hook was not saved."
-msgstr "Хук не сохранён."
+msgid "The image is too large for flash. On the Packages page, clear “Include in image” for some packages so they are reinstalled after flashing."
+msgstr "Образ не помещается во флеш-памяти. На странице «Пакеты» снимите отметку «Включить в образ» у части пакетов, чтобы они устанавливались заново после прошивки."
 
-msgid "The image does not fit into the flash. On the Packages page, switch some baked packages to restore after the flash."
-msgstr "Образ не помещается во флеш-память. На странице «Пакеты» переведите часть вшитых пакетов на восстановление после прошивки."
+msgid "The image must fit in flash (%s), and there must be enough RAM to download it. If either check fails, the router is not flashed."
+msgstr "Образ должен поместиться во флеш-памяти (%s), а для его загрузки должно хватить оперативной памяти. Если любая из проверок завершится ошибкой, прошивка не начнётся."
 
-msgid "The image does not fit."
-msgstr "Образ не помещается."
+msgid "The image size is checked against flash (%s), but the check only warns: the router is flashed even if the image is too large. There must still be enough RAM to download the image."
+msgstr "Размер образа сверяется с флеш-памятью (%s), но проверка лишь предупреждает: роутер будет прошит, даже если образ слишком велик. Для загрузки образа по-прежнему должно хватать оперативной памяти."
 
-msgid "The image does not fit. Switch some baked packages to restore after the flash."
-msgstr "Образ не помещается. Переведите часть вшитых пакетов на восстановление после прошивки."
-
-msgid "The image was built and checked. Nothing was flashed."
-msgstr "Образ собран и проверен. Ничего не прошито."
+msgid "The image was built and checked. The router was not flashed."
+msgstr "Образ собран и проверен. Прошивка роутера не выполнялась."
 
 msgid "The log is empty."
 msgstr "Журнал пуст."
 
-msgid "The package with all its dependencies."
-msgstr "Пакет вместе со всеми его зависимостями."
+msgid "The profile lists packages installed in addition to those in the stock firmware."
+msgstr "Профиль — список пакетов, установленных дополнительно к штатным пакетам прошивки."
 
-msgid "The router did not return the result."
-msgstr "Роутер не вернул результат."
+msgid "The router is flashed and restarts. The network will be unavailable for a few minutes."
+msgstr "Роутер прошивается и перезагружается. Сеть будет недоступна несколько минут."
 
-msgid "The router is flashed and reboots. The network is unavailable for a few minutes."
-msgstr "Роутер прошивается и перезагружается. Сеть недоступна несколько минут."
+msgid "The service checks the profile once a minute and saves it only if it has changed."
+msgstr "Служба проверяет профиль раз в минуту и сохраняет его только при изменениях."
 
-msgid "The service updates the profile once a minute and writes files only when something changed."
-msgstr "Служба обновляет профиль раз в минуту и записывает файлы только при изменениях."
-
-msgid "The size is checked: the image must fit the flash (%s) and the download must fit in RAM. Otherwise nothing is flashed."
-msgstr "Проверяется размер: образ должен поместиться во флеш-память (%s), а скачанный файл — в оперативную память. Иначе ничего не прошивается."
-
-msgid "There are no hooks."
-msgstr "Хуков нет."
-
-msgid "These directories are moved to the external disk unchanged. Default: /opt."
+msgid "These directories are moved unchanged to the external disk. Default: /opt."
 msgstr "Эти каталоги переносятся на внешний диск без изменений. По умолчанию: /opt."
 
-msgid "These settings apply to the next upgrade and to the background service. Baked packages are chosen on the Packages page and hooks on the Hooks page."
-msgstr "Эти настройки действуют при следующем обновлении и для фоновой службы. Вшитые пакеты выбираются на странице «Пакеты», хуки настраиваются на странице «Хуки»."
+msgid "These hooks save component data: %s."
+msgstr "Данные компонентов сохраняют хуки: %s."
+
+msgid "These settings apply to the next upgrade and the background service. Choose packages to include in the image on the Packages page, and manage hooks on the Hooks page."
+msgstr "Эти настройки используются при следующем обновлении и в работе фоновой службы. Пакеты для включения в образ выбираются на странице «Пакеты», а хуки настраиваются на странице «Хуки»."
 
 msgid "Third-party"
 msgstr "Сторонний"
 
-msgid "This list is from the cache. It is rebuilt when packages, settings or hooks change, after an hour, or when you press Recalculate."
-msgstr "Список взят из кэша. Он пересчитывается при изменении пакетов, настроек или хуков, через час и по кнопке «Пересчитать»."
+msgid "This list is cached. On the next load, it is recalculated if packages, settings or hooks have changed, or if the cache is an hour old. Click Recalculate to update it now."
+msgstr "Показан сохранённый список. При следующей загрузке он будет пересчитан, если изменились пакеты, настройки или хуки либо прошёл час с прошлого расчёта. Чтобы пересчитать его сейчас, нажмите «Пересчитать»."
 
-msgid "To make your own hook, press \"Create hook\": the editor opens with a template."
-msgstr "Чтобы создать свой хук, нажмите «Создать хук»: откроется редактор с шаблоном."
+msgid "This space is reserved before checking whether the image fits in flash. Default: 2048."
+msgstr "Это место исключается из расчёта доступного места во флеш-памяти при проверке размера образа. По умолчанию: 2048."
 
-msgid "Two digits, a dash and a name of lowercase Latin letters, digits, _ and -. The number sets the order of the hooks. Example: 60-mine."
-msgstr "Две цифры, дефис и имя из строчных латинских букв, цифр, _ и -. Число задаёт порядок запуска хуков. Пример: 60-mine."
+msgid "Undo"
+msgstr "Отменить"
+
+msgid "unknown"
+msgstr "неизвестно"
 
 msgid "Unknown error"
 msgstr "Неизвестная ошибка"
 
+msgid "Unsaved changes"
+msgstr "Изменения не сохранены"
+
+msgid "Updates are not checked for this version (%s)."
+msgstr "Для этой версии проверка обновлений не выполняется (%s)."
+
 msgid "Upgrade"
 msgstr "Обновление"
 
-msgid "Upgrade Log"
-msgstr "Журнал обновления"
+msgid "Upgrade in progress:"
+msgstr "Выполняется обновление:"
 
-msgid "Upgrade Settings"
-msgstr "Настройки обновления"
+msgid "Upgrade log"
+msgstr "Журнал обновления"
 
 msgid "Upgrade now"
 msgstr "Обновить сейчас"
+
+msgid "Upgrade settings"
+msgstr "Настройки обновления"
+
+msgid "Upgrade steps"
+msgstr "Этапы обновления"
+
+msgid "Upgrade stopped after flashing: a first boot stage failed. Fix the problem, then click Resume."
+msgstr "Обновление остановлено после прошивки: ошибка на этапе первой загрузки. Исправьте ошибку и нажмите «Продолжить»."
 
 msgid "Upgrade the router?"
 msgstr "Обновить роутер?"
@@ -440,43 +497,40 @@ msgid "Upgrade…"
 msgstr "Обновить…"
 
 msgid "Upgrading"
-msgstr "Идёт обновление"
+msgstr "Выполняется обновление"
+
+msgid "Use two digits, a hyphen, then a name made of lowercase Latin letters, digits, _ and -. The number sets the run order. Example: 60-mine."
+msgstr "Укажите две цифры, дефис и имя из строчных латинских букв, цифр, _ и -. Число задаёт порядок запуска хуков. Пример: 60-mine."
 
 msgid "User"
 msgstr "Пользовательский"
 
-msgid "Waiting for a reboot to finish preparing the disk"
-msgstr "Ожидается перезагрузка для подготовки диска"
+msgid "User hooks are stored in /etc/openwrt-upgrade/hooks.d and kept when the router is flashed."
+msgstr "Пользовательские хуки хранятся в /etc/openwrt-upgrade/hooks.d и сохраняются при прошивке роутера."
+
+msgid "View log"
+msgstr "Открыть журнал"
+
+msgid "Waiting to reboot and finish preparing the disk"
+msgstr "Ожидание перезагрузки для завершения подготовки диска"
 
 msgid "Warnings: %d"
 msgstr "Предупреждений: %d"
 
-msgid "What happens when you press Upgrade"
-msgstr "Что произойдёт при нажатии «Обновить»"
+msgid "When it runs"
+msgstr "Когда запускается"
 
-msgid "When it is called"
-msgstr "Когда вызывается"
-
-msgid "Working..."
-msgstr "Выполняется..."
-
-msgid "You have the latest version (%s)."
-msgstr "У вас последняя версия (%s)."
-
-msgid "Your own hooks are stored in /etc/openwrt-upgrade/hooks.d and survive a flash."
-msgstr "Ваши хуки хранятся в /etc/openwrt-upgrade/hooks.d и сохраняются после прошивки."
-
-msgid "enough"
-msgstr "достаточно"
-
-msgid "no"
-msgstr "нет"
-
-msgid "not checked"
-msgstr "не проверялась"
-
-msgid "unknown"
-msgstr "неизвестно"
+msgid "Working…"
+msgstr "Выполняется…"
 
 msgid "yes"
 msgstr "да"
+
+msgid "You have the latest version (%s)."
+msgstr "Установлена последняя версия (%s)."
+
+msgid "You have unsaved changes. Click Save to save them and recalculate, or Reset to discard them."
+msgstr "Есть несохранённые изменения. Нажмите «Сохранить», чтобы сохранить их и выполнить пересчёт, или «Сбросить», чтобы отменить."
+
+msgid "“Test build” runs only steps 1 and 2. The router is not flashed."
+msgstr "«Пробная сборка» выполняет только этапы 1 и 2. Прошивка роутера не выполняется."

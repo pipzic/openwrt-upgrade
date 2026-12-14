@@ -181,6 +181,10 @@ method_job_status() {
 				dp = ""
 				nd = 0
 				inpk = 1
+			} else if ($1 == "R" && NF >= 3) {
+				# A required package: baked because of an image list or a hook; the view locks its switch.
+				if (nr++) rq = rq ","
+				rq = rq "\"" esc($2) "\":\"" esc($3) "\""
 			} else if ($1 == "D" && NF >= 5 && inpk) {
 				if (nd++) dp = dp ","
 				dp = dp "{\"name\":\"" esc($4) "\",\"size\":\"" esc($5) "\",\"depth\":" ($3 + 0) "}"
@@ -204,7 +208,7 @@ method_job_status() {
 			text = ""
 			for (i = NR - 39; i <= NR; i++) if (i >= 1) text = text (text == "" ? "" : "\\n") esc(ring[i % 40])
 			printf ",\"log\":\"%s\"", text
-			if (state == "finished") printf ",\"result\":{%s%s\"versions\":[%s],\"packages\":[%s]}", fl, (nf ? "," : ""), vl, pk
+			if (state == "finished") printf ",\"result\":{%s%s\"versions\":[%s],\"required\":{%s},\"packages\":[%s]}", fl, (nf ? "," : ""), vl, rq, pk
 			if (code != "") {
 				m = (last != "" ? last : alt)
 				if (m == "") m = "the operation ended without a message"
@@ -224,8 +228,8 @@ method_status() {
 			k = substr($0, 1, RLENGTH - 1)
 			v = substr($0, RLENGTH + 1)
 			if (n++) printf ","
-			if (k == "packages" || k == "warnings" || k == "baked") printf "\"%s\":%d", k, v + 0
-			else if (k == "autosave" || k == "check_on_open") printf "\"%s\":%s", k, (v == "1" ? "true" : "false")
+			if (k == "packages" || k == "warnings" || k == "baked" || k == "failed_packages" || k == "image_count" || k == "reinstall_count") printf "\"%s\":%d", k, v + 0
+			else if (k == "autosave" || k == "check_on_open" || k == "size_check") printf "\"%s\":%s", k, (v == "1" ? "true" : "false")
 			else printf "\"%s\":\"%s\"", k, esc(v)
 		}
 		END { printf "}\n" }'
@@ -353,6 +357,55 @@ method_image_set() {
 	esac
 }
 
+# list_arg <json> <field>: the elements of a JSON array of strings, one per line (at most 200).
+list_arg() {
+	local i=0 v
+	while [ "$i" -lt 200 ]; do
+		v=$(arg "$2[$i]" "$1")
+		[ -n "$v" ] || break
+		printf '%s\n' "$v"
+		i=$((i + 1))
+	done
+}
+
+# packages_apply: every change of the Packages page in one call: { remove, add, image_remove,
+# image_add }, each a list of package names. All names are checked before anything runs; the
+# commands then run one after another and the first failure ends the call (what ran stays).
+method_packages_apply() {
+	local args plan lst field name n=0 failed bad
+	args=$(cat)
+	plan=$(mktemp) || { emit_error failed 'cannot create a temporary file'; return 0; }
+	lst=$(mktemp) || { rm -f "$plan"; emit_error failed 'cannot create a temporary file'; return 0; }
+	bad=0
+	for field in remove add image_remove image_add; do
+		list_arg "$args" "$field" > "$lst"
+		while IFS= read -r name; do
+			valid_name "$name" || bad=1
+			printf '%s\t%s\n' "$field" "$name" >> "$plan"
+		done < "$lst"
+	done
+	rm -f "$lst"
+	if [ "$bad" = 1 ]; then
+		rm -f "$plan"
+		emit_error invalid 'invalid package name'
+		return 0
+	fi
+	failed=0
+	while IFS="	" read -r field name; do
+		case $field in
+			remove) run_cli remove "$name" ;;
+			add) run_cli add "$name" ;;
+			image_remove) run_cli image remove "$name" ;;
+			image_add) run_cli image add "$name" ;;
+		esac || { failed=1; break; }
+		n=$((n + 1))
+	done < "$plan"
+	rm -f "$plan"
+	# run_cli has answered with the error already.
+	[ "$failed" = 0 ] || return 0
+	printf '{"ok":true,"applied":%d}\n' "$n"
+}
+
 # hook_get: the text of a hook as it runs, with its source (builtin, user, override) and state.
 method_hook_get() {
 	local args name
@@ -437,6 +490,7 @@ case "${1:-}" in
 	"package_add":    { "name": "" },
 	"package_remove": { "name": "" },
 	"image_set":      { "name": "", "image": false },
+	"packages_apply": { "remove": [ ], "add": [ ], "image_remove": [ ], "image_add": [ ] },
 	"hook_save":      { "name": "", "content": "" },
 	"hook_delete":    { "name": "" },
 	"hook_restore":   { "name": "" },
@@ -461,6 +515,7 @@ EOF
 			package_add) method_package_add ;;
 			package_remove) method_package_remove ;;
 			image_set) method_image_set ;;
+			packages_apply) method_packages_apply ;;
 			hook_save) method_hook_save ;;
 			hook_delete) method_hook_delete ;;
 			hook_restore) method_hook_restore ;;

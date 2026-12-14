@@ -11,6 +11,16 @@ function declare(method, params) {
 var callJob = declare('job_status', [ 'job' ]);
 
 return baseclass.extend({
+	// Shared by the views. Rows of buttons wrap and never float over a table; no fixed widths.
+	CSS: [
+		'.ou-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5em; margin: .75em 0; }',
+		'.ou-actions > * { margin: 0; }',
+		'.ou-table { width: 100%; }',
+		'.ou-table .td, .ou-table .th { overflow-wrap: anywhere; }',
+		'.ou-log { max-height: 30em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }',
+		'.ou-log > div { padding: 0 .25em; }'
+	].join('\n'),
+
 	status:        declare('status'),
 	packages:      declare('packages'),
 	hooks:         declare('hooks'),
@@ -22,6 +32,7 @@ return baseclass.extend({
 	packageAdd:    declare('package_add', [ 'name' ]),
 	packageRemove: declare('package_remove', [ 'name' ]),
 	imageSet:      declare('image_set', [ 'name', 'image' ]),
+	packagesApply: declare('packages_apply', [ 'remove', 'add', 'image_remove', 'image_add' ]),
 	hookSave:      declare('hook_save', [ 'name', 'content' ]),
 	hookDelete:    declare('hook_delete', [ 'name' ]),
 	hookRestore:   declare('hook_restore', [ 'name' ]),
@@ -35,9 +46,9 @@ return baseclass.extend({
 		var text = err && err.message ? ' ' + err.message : '';
 		switch (err && err.code) {
 		// Exit 75 also means an unreachable repository; only the lock text maps to the generic line.
-		case 'busy':    return (err.message && !/another operation/i.test(err.message)) ? err.message : _('Another operation is still running. Try again when it finishes.');
-		case 'too_big': return _('The image does not fit.') + text;
-		case 'phase':   return _('An upgrade is in progress or is waiting for the first boot.') + text;
+		case 'busy':    return (err.message && !/another operation/i.test(err.message)) ? err.message : _('Another operation is running. Wait for it to finish, then try again.');
+		case 'too_big': return _('Not enough space for the image.') + text;
+		case 'phase':   return _('An upgrade is running or waiting for the first boot.') + text;
 		case 'invalid': return _('Invalid input.') + text;
 		default:        return (err && (err.message || err.code)) || _('Unknown error');
 		}
@@ -74,9 +85,9 @@ return baseclass.extend({
 
 	// A progress dialog with the tail of the job log.
 	showProgress: function (title) {
-		var pre = E('pre', { 'style': 'max-height:15em;overflow:auto' }, '');
+		var pre = E('pre', { 'style': 'max-height:15em;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere' }, '');
 		ui.showModal(title, [
-			E('p', { 'class': 'spinning' }, _('Working...')),
+			E('p', { 'class': 'spinning' }, _('Working…')),
 			pre
 		]);
 		return function (st) {

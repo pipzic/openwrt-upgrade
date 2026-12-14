@@ -50,7 +50,7 @@ if [ -f "$d/err.$cmd" ]; then
 fi
 case $cmd in
 	status)
-		printf 'phase=idle\nrelease=25.12.5\nrelease_name=OpenWrt 25.12.5 r1\nboard=example,router\nbaked=2\ncapacity=1000\ncheck_on_open=1\npackages=3\nautosave=1\ntarget_version=\nfrom_release=\nbackup_id=\nresult=ok\nwarnings=2\n'
+		printf 'phase=idle\nrelease=25.12.5\nrelease_name=OpenWrt 25.12.5 r1\nboard=example,router\nbaked=2\ncapacity=1000\ncheck_on_open=1\npackages=3\nautosave=1\ntarget_version=\nfrom_release=\nbackup_id=\nresult=ok\nwarnings=2\nfailed_packages=1\nimage_count=3\nreinstall_count=2\nsize_check=0\n'
 		;;
 	packages) printf 'curl\nhtop\n' ;;
 	hooks) printf 'docker\tbuiltin\tenabled\nextroot\tbuiltin\tdisabled\nmine\tuser\tenabled\nfeeds\tbuiltin\tdeleted\ntweak\toverride\tenabled\n' ;;
@@ -68,6 +68,7 @@ case $cmd in
 		printf '2026-12-14 10:00:02 [mine] ran\\ok\n2026-12-14 10:00:03 warning: low disk\n'
 		;;
 	analyze)
+		printf 'R\tcurl\tlist\nR\tkmod-x\thook:extroot\n'
 		printf 'P\tcurl\tbaked\t900\tyes\tofficial\t2\t400\nD\tcurl\t1\tlibcurl4\t500\nD\tcurl\t2\tzlib\t100\n'
 		printf 'P\thtop\trestore\tunknown\tyes\tthird-party\t0\tunknown\n'
 		printf 'total_size=1000\nrestore_size=0\nstock_source=defaults\n'
@@ -116,7 +117,7 @@ reset() { rm -rf "$mock/hold" "$mock/release" "$mock"/rc.* "$mock"/err.* "$mock/
 
 # list
 "${TEST_SH:-sh}" "$plugin" list > "$out"
-for m in status packages hooks hook_get log job_status analyze check test_build package_add package_remove image_set hook_save hook_delete hook_restore hook_enable upgrade retry resume; do
+for m in status packages hooks hook_get log job_status analyze check test_build package_add package_remove image_set packages_apply hook_save hook_delete hook_restore hook_enable upgrade retry resume; do
 	is "has(\"$m\")" true "list has $m"
 done
 pass 'list'
@@ -134,6 +135,10 @@ is .board 'example,router' 'status board'
 is .release_name 'OpenWrt 25.12.5 r1' 'status release name'
 is .capacity 1000 'status capacity'
 is .warnings 2 'status warnings'
+is .failed_packages 1 'status failed_packages is a number'
+is '.image_count | type' number 'status image_count is a number'
+is '.reinstall_count | type' number 'status reinstall_count is a number'
+is '.size_check | type' boolean 'status size_check is a boolean'
 call packages
 is '.packages | join(",")' curl,htop 'packages'
 call hooks
@@ -195,6 +200,32 @@ grep -q '^add curl$' "$mock/calls" || fail 'add call'
 grep -q '^remove curl$' "$mock/calls" || fail 'remove call'
 grep -q '^image add curl$' "$mock/calls" || fail 'image add call'
 grep -q '^image remove curl$' "$mock/calls" || fail 'image remove call'
+# the Packages page saves all its changes in one call
+reset
+call packages_apply '{"remove":["old"],"add":["new1","new2"],"image_remove":["curl"],"image_add":["htop"]}'
+is .ok true 'packages_apply'
+is .applied 5 'packages_apply counts the changes'
+eq_calls=$(tr '\n' ',' < "$mock/calls")
+[ "$eq_calls" = 'remove old,add new1,add new2,image remove curl,image add htop,' ] || fail "packages_apply runs the changes in order: $eq_calls"
+reset
+call packages_apply '{}'
+is .ok true 'packages_apply with nothing to do'
+is .applied 0 'packages_apply applies nothing'
+[ ! -f "$mock/calls" ] || fail 'packages_apply with nothing calls nothing'
+reset
+call packages_apply '{"add":["fine","bad name"],"image_add":["x"]}'
+is .error.code invalid 'packages_apply rejects a bad name'
+[ ! -f "$mock/calls" ] || fail 'packages_apply checks every name before it runs anything'
+call packages_apply '{"image_remove":["-rf"]}'
+is .error.code invalid 'packages_apply rejects a leading dash'
+printf '2\n' > "$mock/rc.image"
+printf 'not_official: x is not available from an official repository\n' > "$mock/err.image"
+call packages_apply '{"add":["a"],"image_add":["x"],"remove":["z"]}'
+is .error.code invalid 'packages_apply reports the failing command'
+is .error.message 'not_official: x is not available from an official repository' 'packages_apply passes the message on'
+eq_calls=$(tr '\n' ',' < "$mock/calls")
+[ "$eq_calls" = 'remove z,add a,image add x,' ] || fail "packages_apply stops at the first failure: $eq_calls"
+reset
 call upgrade '{"version":"25.12.6;x"}'
 is .error.code invalid 'upgrade rejects a bad version'
 call upgrade '{"version":"123456789.123456789"}'
@@ -309,6 +340,9 @@ is '.result.packages[0].deps[1] | "\(.name) \(.depth) \(.size)"' 'zlib 2 100' 'a
 is '.result.packages[1].deps | length' 0 'a package without dependencies has an empty tree'
 is .result.total_size 1000 'analyze total size'
 is .result.stock_source defaults 'analyze stock source'
+is '.result.required | length' 2 'analyze lists the required packages'
+is '.result.required.curl' list 'a package required by an image list'
+is '.result.required["kmod-x"]' hook:extroot 'a package required by a hook'
 is .result.cache miss 'analyze cache state'
 is .result.fits yes 'analyze fits'
 is .result.estimate 900 'analyze estimate'

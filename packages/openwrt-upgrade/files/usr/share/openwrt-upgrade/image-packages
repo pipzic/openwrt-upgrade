@@ -1,0 +1,18 @@
+# Packages that must be baked into the firmware when they are installed.
+# One package name per line; "#" starts a comment. A package that is not installed is ignored,
+# an installed one is baked into every new image automatically and cannot be switched off in
+# the web interface. Your own additions go to /etc/openwrt-upgrade/image-packages (same format);
+# that file is merged with this one and is kept across the flash.
+
+# An external USB disk (extroot or Docker data) must be readable in early boot, before the
+# packages are restored: the block layer, the file systems and the USB storage drivers.
+block-mount
+kmod-fs-ext4
+kmod-fs-f2fs
+kmod-usb-storage
+kmod-usb3
+
+# Docker networks of the macvlan type need their kernel module as soon as the network starts,
+# and the firewall of Docker needs the nftables JSON interface.
+kmod-macvlan
+nftables-json

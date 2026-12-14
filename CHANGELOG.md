@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.6.1-r8 - 2026-12-14
+
+- Status page: when nothing is newer it reads "You have the latest version (25.12.6)" with the full version.
+  "Installed" shows only `OpenWrt 25.12.6`: no revision and no board.
+- Status page: an idle router no longer shows "No upgrade in progress". While an upgrade runs a banner names the
+  stage. After an upgrade one line reads "Last upgrade: from -> to, done" (or "with warnings") with a link to the log;
+  **Retry failed packages** moved here from the Log page and shows only when packages could not be installed.
+- Log page: a read-only journal ("What the last upgrade and restore did, step by step") with warnings highlighted.
+- Packages page: switches, add and remove only change a draft; **Save** applies them in one call and recalculates once,
+  **Reset** drops them, and leaving with unsaved changes asks first. New rpcd method `packages_apply`.
+- Packages page: the hint under the title is gone; baked rows use the colour of the positive button of the active
+  theme. The layout of every page was reworked with the standard LuCI sections, tables and button rows, so buttons
+  no longer overlap tables and narrow screens work.
+- Unticking "Bake into image" works for packages you chose. Packages that are baked because they are required show a
+  locked, ticked switch with the reason as a tooltip.
+- New file `/usr/share/openwrt-upgrade/image-packages`: packages that are baked into the firmware automatically when
+  they are installed (USB disk drivers and file systems, `kmod-macvlan`, `nftables-json`). Your own additions go to
+  `/etc/openwrt-upgrade/image-packages` and are kept across the flash.
+- The profile is every package installed on top of the stock firmware (world minus the stock closure), also after an
+  autosave; an older profile is recomputed once. `analyze` prints `R` rows for required packages; `status` prints
+  `failed_packages=`.
+- Packages page: translations (`luci-i18n-*`) are not metapackages. Their dependency edges no longer hide the
+  app they translate, so `luci-app-dockerman` (with its tree) and `luci-i18n-dockerman-ru` are both top-level rows.
+  The tree of a translation lists only packages that are no rows themselves; sizes still count once in the totals.
+
 ## 0.6.0-r7 - 2026-12-14
 
 - **Check no longer builds anything.** `openwrt-upgrade check [--refresh]` only reads the release data of `owut dump` and

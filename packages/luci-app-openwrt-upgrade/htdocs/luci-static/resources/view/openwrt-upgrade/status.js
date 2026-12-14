@@ -11,15 +11,14 @@ function row(title, content) {
 	]);
 }
 
-// What the router is doing, by phase. The first line is the normal state.
+// What the router is doing, by phase; the page says nothing about an idle router.
 function phaseText(phase) {
 	switch (phase) {
-	case 'idle':         return _('No upgrade in progress');
-	case 'prepared':     return _('Image ready, the router is being flashed');
-	case 'await-reboot': return _('Waiting for a reboot to finish preparing the disk');
+	case 'prepared':     return _('Image ready. Flashing the router');
+	case 'await-reboot': return _('Waiting to reboot and finish preparing the disk');
 	case 'waiting-disk': return _('Rebooting to finish preparing the disk');
-	case 'staged':       return _('Restoring packages after the flash');
-	case 'failed':       return _('Stopped after the flash: a first-boot step failed. Fix it and press Resume');
+	case 'staged':       return _('Reinstalling packages after flashing');
+	case 'failed':       return _('Upgrade stopped after flashing: a first boot stage failed. Fix the problem, then click Resume.');
 	default:             return phase || _('unknown');
 	}
 }
@@ -28,8 +27,8 @@ function phaseText(phase) {
 function resultText(data) {
 	var from = data.from_release || '?', to = data.target_version || '?';
 	switch (data.result) {
-	case 'ok':       return _('Last upgrade: %s → %s, finished without problems').format(from, to);
-	case 'warnings': return _('Last upgrade: %s → %s, finished with warnings (see the Log page)').format(from, to);
+	case 'ok':       return _('Last upgrade: %s → %s, completed.').format(from, to);
+	case 'warnings': return _('Last upgrade: %s → %s, completed with warnings.').format(from, to);
 	default:         return '';
 	}
 }
@@ -60,8 +59,15 @@ return view.extend({
 		}).map(function (h) { return h.name; });
 		var idle = data.phase == 'idle';
 		var current = data.release || '';
-		var baked = data.baked || 0;
-		var restored = Math.max((data.packages || 0) - baked, 0);
+		// The package counts come from the analysis (required, chosen and hook packages are in the
+		// image; the other packages of the profile are reinstalled). status has them when the
+		// analysis cache is warm; otherwise the analysis runs once in the background.
+		var counts = null, countsError = '';
+		if (data.image_count != null && data.reinstall_count != null)
+			counts = { image: data.image_count, reinstall: data.reinstall_count };
+		// Known flash space and the check set to refuse: the strict promise; otherwise only a warning.
+		var capacityKnown = !isNaN(parseInt(data.capacity, 10));
+		var sizeStrict = capacityKnown && data.size_check !== false;
 
 		// The state of the light check: null until it ran.
 		var found = null;
@@ -82,17 +88,25 @@ return view.extend({
 		}
 
 		function stepList(version) {
+			var pending = countsError || _('Analyzing packages…');
+			var sizeText = sizeStrict
+				? _('The image must fit in flash (%s), and there must be enough RAM to download it. If either check fails, the router is not flashed.').format(common.bytes(data.capacity))
+				: (capacityKnown
+					? _('The image size is checked against flash (%s), but the check only warns: the router is flashed even if the image is too large. There must still be enough RAM to download the image.').format(common.bytes(data.capacity))
+					: _('Flash space for the image is unknown, so the flash size check is skipped. There must be enough RAM to download the image; if RAM cannot be read, that check is skipped too.'));
 			var items = [
 				E('li', {}, [
-					_('An image of OpenWrt %s is built with %d packages baked in.').format(version, baked), ' ',
+					counts ? _('An OpenWrt %s image is built with the selected packages (%d).').format(version, counts.image) : pending, ' ',
 					E('a', { 'href': L.url('admin/services/openwrt-upgrade/packages') }, _('Choose packages'))
 				]),
-				E('li', {}, _('The size is checked: the image must fit the flash (%s) and the download must fit in RAM. Otherwise nothing is flashed.').format(common.bytes(data.capacity))),
+				E('li', {}, sizeText),
 				E('li', {}, hookNames.length
-					? _('Hooks save their data: %s.').format(hookNames.join(', '))
-					: _('No hooks are enabled, so no hook saves anything.')),
-				E('li', {}, _('The router is flashed and reboots. The network is unavailable for a few minutes.')),
-				E('li', {}, _('After the reboot %d packages are reinstalled from the repositories and the hooks restore their data. The log shows the result.').format(restored))
+					? _('These hooks save component data: %s.').format(hookNames.join(', '))
+					: _('No hooks are enabled, so they will not save component data.')),
+				E('li', {}, _('The router is flashed and restarts. The network will be unavailable for a few minutes.')),
+				E('li', {}, counts
+					? _('After reboot, %d packages are reinstalled from repositories, and hooks restore component data. See the log for results.').format(counts.reinstall)
+					: pending)
 			];
 			return items;
 		}
@@ -102,11 +116,33 @@ return view.extend({
 			stepList(chosenVersion()).forEach(function (li) { steps.appendChild(li); });
 		}
 
+		// Counts from the analysis result: the rows are the top-level packages of the image and the profile.
+		function loadCounts() {
+			return common.runJob(common.analyze(false), null).then(function (st) {
+				if (!st || st.gone || st.error) {
+					countsError = st && st.error ? common.errorText(st.error) : _('No result was received from the router.');
+				} else {
+					var rows = (st.result && st.result.packages) || [];
+					counts = { image: 0, reinstall: 0 };
+					rows.forEach(function (p) {
+						if (p.mode == 'baked')
+							counts.image++;
+						else if (p.profile)
+							counts.reinstall++;
+					});
+				}
+				renderSteps();
+				setButtons();
+			});
+		}
+
 		function setButtons() {
-			testBtn.disabled = !idle;
-			upgradeBtn.disabled = !idle;
+			// Also wait for the package analysis, so the confirmation never shows a pending count.
+			var ready = idle && (counts || countsError);
+			testBtn.disabled = !ready;
+			upgradeBtn.disabled = !ready;
 			if (!idle)
-				reason.textContent = _('An upgrade is in progress or has not finished; only checking for updates is possible.');
+				reason.textContent = _('An upgrade is running or unfinished. You can only check for updates.');
 		}
 
 		function showChecking() {
@@ -133,11 +169,15 @@ return view.extend({
 			if (versions.length) {
 				availableBox.appendChild(E('span', {}, [ _('Available: '), E('strong', {}, def) ]));
 			} else {
-				availableBox.appendChild(E('span', {}, _('You have the latest version (%s).').format(res.current_branch || current)));
+				// Only a release version (for example 25.12.5) is compared with the releases; SNAPSHOT and rc are not.
+				if (/^\d+\.\d+\.\d+$/.test(current))
+					availableBox.appendChild(E('span', {}, _('You have the latest version (%s).').format(res.latest_in_branch || current || res.current_branch)));
+				else
+					availableBox.appendChild(E('span', {}, _('Updates are not checked for this version (%s).').format(current || '?')));
 			}
 			versionSelect.innerHTML = '';
 			versions.forEach(function (v) {
-				var label = branchOf(v) == res.current_branch ? v : _('%s (new series)').format(v);
+				var label = branchOf(v) == res.current_branch ? v : _('%s (new release branch)').format(v);
 				versionSelect.appendChild(E('option', { 'value': v }, label));
 			});
 			versionSelect.value = def;
@@ -152,7 +192,7 @@ return view.extend({
 			return common.runJob(common.check(!!refresh), null).then(function (st) {
 				checkBtn.disabled = false;
 				if (st.gone)
-					return showCheckError(_('The router did not return the result.'));
+					return showCheckError(_('No result was received from the router.'));
 				if (st.error)
 					return showCheckError(common.errorText(st.error));
 				showFound(st.result || {});
@@ -167,16 +207,16 @@ return view.extend({
 			ui.showModal(_('Test build'), [
 				E('p', {}, failed
 					? common.errorText(st.error)
-					: _('The image was built and checked. Nothing was flashed.')),
+					: _('The image was built and checked. The router was not flashed.')),
 				E('div', { 'class': 'cbi-section' }, [
 					row(_('Target version'), r.target_version || '?'),
 					row(_('Image size'), common.bytes(r.image_size)),
-					row(_('Flash capacity'), common.bytes(r.capacity)),
-					row(_('Fits the flash'), fits == 'yes' ? _('yes') : (fits == 'no' ? _('no') : _('unknown'))),
-					row(_('Free memory'), memory)
+					row(_('Flash space for the image'), common.bytes(r.capacity)),
+					row(_('Fits in flash'), fits == 'yes' ? _('yes') : (fits == 'no' ? _('no') : _('unknown'))),
+					row(_('RAM check'), memory)
 				]),
 				fits == 'no'
-					? E('p', {}, _('The image does not fit into the flash. On the Packages page, switch some baked packages to restore after the flash.'))
+					? E('p', {}, _('The image is too large for flash. On the Packages page, clear “Include in image” for some packages so they are reinstalled after flashing.'))
 					: '',
 				E('div', { 'class': 'right' }, [
 					E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Close'))
@@ -189,7 +229,7 @@ return view.extend({
 			return common.runJob(common.testBuild(chosenVersion()), tick).then(function (st) {
 				if (st.gone) {
 					ui.hideModal();
-					return common.notify(_('The router did not return the result.'));
+					return common.notify(_('No result was received from the router.'));
 				}
 				// A build that does not fit still reports what it measured (fits is set).
 				if (st.error && !(st.result && st.result.fits)) {
@@ -211,7 +251,7 @@ return view.extend({
 			}
 
 			function refresh() {
-				intro.textContent = _('OpenWrt %s will be installed. This is what happens:').format(target());
+				intro.textContent = _('OpenWrt %s will be installed. Here are the steps:').format(target());
 				list.innerHTML = '';
 				stepList(target()).forEach(function (li) { list.appendChild(li); });
 			}
@@ -255,44 +295,82 @@ return view.extend({
 		versionSelect.addEventListener('change', renderSteps);
 		setButtons();
 		renderSteps();
+		if (!counts)
+			loadCounts();
 
 		if (data.check_on_open !== false)
 			doCheck(false);
 		else
-			availableBox.appendChild(E('span', {}, _('Press "Check for updates" to look for a newer version.')));
+			availableBox.appendChild(E('span', {}, _('Click “Check for updates” to look for a newer version.')));
 
-		var last = resultText(data);
+		// The last upgrade, only when there was one. Packages that could not be installed can be retried here.
+		var lastLine = null;
+		var last = idle ? resultText(data) : '';
+		if (last) {
+			var failedPackages = data.failed_packages || 0;
+			lastLine = E('div', { 'class': 'ou-last' }, [
+				E('span', {}, last), ' ',
+				E('a', { 'href': L.url('admin/services/openwrt-upgrade/log') }, _('View log'))
+			]);
+			if (failedPackages > 0)
+				lastLine.appendChild(E('div', { 'class': 'ou-actions' }, [
+					E('span', {}, _('Packages that could not be installed: %d.').format(failedPackages)),
+					E('button', {
+						'class': 'btn cbi-button cbi-button-action',
+						'click': ui.createHandlerFn(this, function () {
+							var tick = common.showProgress(_('Installing missing packages'));
+							return common.runJob(common.retry(), tick).then(function (st) {
+								ui.hideModal();
+								if (!st || st.gone || st.error)
+									return common.notify(st && st.error ? common.errorText(st.error) : _('No result was received from the router.'));
+								location.reload();
+							});
+						})
+					}, _('Retry package installation'))
+				]));
+		}
+
+		// While an upgrade runs or waits, a banner says which stage it is in.
+		var banner = null;
+		if (!idle) {
+			banner = E('div', { 'class': 'alert-message ' + (data.phase == 'failed' ? 'danger' : 'warning') }, [
+				E('strong', {}, _('Upgrade in progress:')), ' ', phaseText(data.phase)
+			]);
+			if (data.phase == 'failed')
+				banner.appendChild(E('div', { 'class': 'ou-actions' }, E('button', {
+					'class': 'btn cbi-button cbi-button-action',
+					'click': ui.createHandlerFn(this, function () {
+						return common.resume().then(function (res) {
+							if (res && res.error)
+								return common.notify(common.errorText(res.error));
+							window.setTimeout(function () { location.reload(); }, 750);
+						});
+					})
+				}, _('Resume'))));
+		}
+
 		var rows = [
-			row(_('Installed'), (data.release_name || ('OpenWrt ' + (current || _('unknown')))) + (data.board ? ' (' + data.board + ')' : '')),
+			row(_('Installed'), 'OpenWrt ' + (current || _('unknown'))),
 			row(_('Available'), availableBox),
-			versionRow,
-			row(_('Upgrade'), phaseText(data.phase))
+			versionRow
 		];
-		if (last)
-			rows.push(row(_('Last result'), last));
-		if (data.phase == 'failed')
-			rows.push(row(_('Resume'), E('button', {
-				'class': 'btn cbi-button cbi-button-action',
-				'click': ui.createHandlerFn(this, function () {
-					return common.resume().then(function (res) {
-						if (res && res.error)
-							return common.notify(common.errorText(res.error));
-						window.setTimeout(function () { location.reload(); }, 750);
-					});
-				})
-			}, _('Resume'))));
-		rows.push(row('', [ checkBtn, ' ', testBtn, ' ', upgradeBtn, reason ]));
+		if (lastLine)
+			rows.push(row(_('Last upgrade'), lastLine));
 
 		return E('div', { 'class': 'cbi-map' }, [
-			E('h2', {}, _('Firmware Upgrade')),
+			E('style', {}, common.CSS),
+			E('h2', {}, _('Firmware upgrade')),
+			banner || '',
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('Firmware')),
-				E('div', {}, rows)
+				E('div', { 'class': 'cbi-section-node' }, rows),
+				E('div', { 'class': 'cbi-section-create ou-actions' }, [ checkBtn, testBtn, upgradeBtn ]),
+				reason
 			]),
 			E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, _('What happens when you press Upgrade')),
-				steps,
-				E('div', { 'class': 'cbi-section-descr' }, _('"Test build" runs steps 1 and 2 only and flashes nothing.'))
+				E('h3', {}, _('Upgrade steps')),
+				E('div', { 'class': 'cbi-section-node' }, steps),
+				E('div', { 'class': 'cbi-section-descr' }, _('“Test build” runs only steps 1 and 2. The router is not flashed.'))
 			])
 		]);
 	}
