@@ -5,6 +5,7 @@ config settings 'main'
 	option hook_timeout '600'
 	option retry_limit '10'
 	option size_check '1'
+	option min_overlay_kb '2048'
 
 config extroot 'extroot'
 	list keep '/opt'

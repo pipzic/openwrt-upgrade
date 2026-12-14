@@ -97,8 +97,16 @@ case ${1-} in
 		printf '%s\n' "$2" >> "$d/apk.installed"
 		;;
 	policy) cat "$d/apk.policy.$2" 2> /dev/null ;;
+	query) cat "$d/apk.query.$4" 2> /dev/null ;;
 esac
 exit 0
+EOF
+
+# jsonfilter mock: the expressions used by the tool are valid jq filters once the leading @ is dropped.
+cat > "$bin/jsonfilter" <<'EOF'
+#!/bin/sh
+[ "$1" = -s ] && [ "$3" = -e ] || exit 2
+printf '%s\n' "$2" | jq -er "${4#@}"
 EOF
 
 cat > "$bin/owut" <<'EOF'
@@ -108,10 +116,17 @@ printf '%s\n' "$*" >> "$d/owut.log"
 case $1 in
 	download)
 		while [ $# -gt 0 ]; do
-			if [ "$1" = --image ]; then printf 'image\n' > "$2"; fi
+			if [ "$1" = --image ]; then
+				if [ -f "$d/owut.image-size" ]; then
+					dd if=/dev/null of="$2" bs=1 seek="$(cat "$d/owut.image-size")" 2> /dev/null
+				else
+					printf 'image\n' > "$2"
+				fi
+			fi
 			shift
 		done
 		;;
+	dump) cat "$d/owut.dump" 2> /dev/null; exit "$(cat "$d/owut.dump-rc" 2> /dev/null || echo 0)" ;;
 	install) exit "$(cat "$d/owut.install-rc" 2> /dev/null || echo 0)" ;;
 esac
 exit 0
@@ -215,6 +230,7 @@ new_root() {
 	cp -R "$files/." "$root/"
 	mkdir -p "$root/etc/apk/repositories.d" "$root/etc/apk/keys" "$root/overlay/upper" "$root/proc" "$root/var/run"
 	: > "$root/proc/mounts"
+	printf 'MemTotal:         496716 kB\nMemAvailable:     292456 kB\n' > "$root/proc/meminfo"
 	: > "$MOCK_DIR/uci.db"
 	: > "$MOCK_DIR/apk.installed"
 	printf 'base-files\n' > "$MOCK_DIR/apk.installed"
@@ -771,6 +787,237 @@ ou check 25.12.6
 want_rc 0 'check'
 has "$MOCK_DIR/owut.log" 'check --clean-slate' 'owut check'
 pass 'upgrade'
+
+# ---------- image size ----------
+
+# ubi_fixture: NAND with UBI (generic board example,router): numbers measured on a real device.
+ubi_fixture() {
+	mkdir -p "$root/proc" "$root/sys/class/ubi/ubi0" "$root/sys/class/ubi/ubi0_0" "$root/sys/class/ubi/ubi0_1" "$root/sys/class/ubi/ubi0_2"
+	cat > "$root/proc/mtd" <<'EOF'
+dev:    size   erasesize  name
+mtd0: 00100000 00020000 "BL2"
+mtd1: 00080000 00020000 "u-boot-env"
+mtd2: 00200000 00020000 "Factory"
+mtd3: 00040000 00020000 "bdinfo"
+mtd4: 00200000 00020000 "FIP"
+mtd5: 04000000 00020000 "ubi"
+EOF
+	printf '512\n' > "$root/sys/class/ubi/ubi0/total_eraseblocks"
+	printf '19\n' > "$root/sys/class/ubi/ubi0/reserved_for_bad"
+	printf '126976\n' > "$root/sys/class/ubi/ubi0/eraseblock_size"
+	printf '0\n' > "$root/sys/class/ubi/ubi0/avail_eraseblocks"
+	printf 'kernel\n' > "$root/sys/class/ubi/ubi0_0/name"
+	printf '4444160\n' > "$root/sys/class/ubi/ubi0_0/data_bytes"
+	printf 'rootfs\n' > "$root/sys/class/ubi/ubi0_1/name"
+	printf '4825088\n' > "$root/sys/class/ubi/ubi0_1/data_bytes"
+	printf 'rootfs_data\n' > "$root/sys/class/ubi/ubi0_2/name"
+	printf '52568064\n' > "$root/sys/class/ubi/ubi0_2/data_bytes"
+}
+
+# nor_fixture: SPI NOR with a firmware partition and a rootfs_data partition.
+nor_fixture() {
+	cat > "$root/proc/mtd" <<'EOF'
+dev:    size   erasesize  name
+mtd0: 00030000 00010000 "boot"
+mtd1: 00010000 00010000 "config"
+mtd2: 00f00000 00010000 "firmware"
+mtd3: 00300000 00010000 "rootfs_data"
+EOF
+}
+
+# (512 - 19 - 4) * 126976 - 2048 * 1024
+ubi_capacity=59994112
+ubi_current=9269248
+
+new_root
+eq "$(core_run flash_capacity)" unknown 'no mtd table: capacity unknown'
+eq "$(core_run current_image_size)" unknown 'no mtd table: current image unknown'
+ubi_fixture
+eq "$(core_run flash_capacity)" "$ubi_capacity" 'UBI capacity'
+eq "$(core_run current_image_size)" "$ubi_current" 'UBI current image is kernel plus rootfs'
+uci_db openwrt-upgrade.main.min_overlay_kb 4096
+eq "$(core_run flash_capacity)" $((ubi_capacity - 2048 * 1024)) 'overlay reserve comes from min_overlay_kb'
+new_root
+nor_fixture
+eq "$(core_run flash_capacity)" 13631488 'NOR capacity is firmware minus the overlay reserve'
+eq "$(core_run current_image_size)" 12582912 'NOR current image is firmware minus rootfs_data'
+new_root
+printf 'dev:    size   erasesize  name\n' > "$root/proc/mtd"
+eq "$(core_run flash_capacity)" unknown 'storage without ubi or firmware mtd: unknown'
+eq "$(core_run current_image_size)" unknown 'storage without ubi or firmware mtd: current image unknown'
+new_root
+ubi_fixture
+printf '4444160\n' > "$root/sys/class/ubi/ubi0_1/data_bytes"
+printf 'other\n' > "$root/sys/class/ubi/ubi0_1/name"
+eq "$(core_run current_image_size)" unknown 'a missing rootfs volume makes the current image unknown'
+pass 'flash capacity and current image'
+
+# estimate with a fake package database of the running image
+est_setup() {
+	new_root
+	profile_ready
+	ubi_fixture
+	printf '40000000\n' > "$root/sys/class/ubi/ubi0_1/data_bytes"
+	mkdir -p "$root/rom/lib/apk/db"
+	cat > "$root/rom/lib/apk/db/installed" <<'EOF'
+C:Q1aaaa
+P:base-files
+V:1.0-r1
+S:100000
+I:300000
+
+C:Q1bbbb
+P:bigpkg
+V:2.0-r1
+S:30000000
+I:90000000
+
+C:Q1cccc
+P:smallpkg
+V:3.0-r1
+S:5000
+I:12000
+
+EOF
+	printf 'bigpkg\nsmallpkg\nnewpkg\n' > "$(cfg packages)"
+	printf 'File-Size: 1234\n' > "$MOCK_DIR/apk.query.newpkg"
+}
+est_cur=44444160
+
+est_setup
+eq "$(core_run current_image_size)" "$est_cur" 'estimate fixture current image'
+eq "$(core_run size_estimate 'bigpkg')" $((est_cur - 5000)) 'baked big package stays in the estimate'
+eq "$(core_run size_estimate '')" $((est_cur - 30000000 - 5000)) 'restored big package leaves the estimate'
+eq "$(core_run size_estimate 'bigpkg
+newpkg')" $((est_cur - 5000 + 1234)) 'a new baked package adds its file size'
+core_run size_estimate 'bigpkg
+nosize' > "$out" 2> "$err"
+eq "$(cat "$out")" unknown 'a package of unknown size makes the estimate unknown'
+has "$err" 'nosize' 'the package of unknown size is named'
+rm -f "$root/rom/lib/apk/db/installed"
+eq "$(core_run size_estimate '' 2> /dev/null)" unknown 'no package list of the current image: unknown'
+est_setup
+uci_db openwrt-upgrade.main.image_package bigpkg
+ou analyze
+want_rc 0 'analyze with sizes'
+has_line "$out" "capacity=$ubi_capacity" 'analyze capacity'
+has_line "$out" "current_image=$est_cur" 'analyze current image'
+has_line "$out" "estimate=$((est_cur - 5000))" 'analyze estimate'
+has_line "$out" 'fits=yes' 'analyze fits'
+uci_db openwrt-upgrade.main.min_overlay_kb 58000
+ou analyze
+want_rc 0 'analyze warns, never refuses'
+has_line "$out" 'fits=no' 'analyze: estimate above capacity'
+has "$err" 'move baked packages to restore' 'analyze: warning names the remedy'
+new_root
+ou analyze
+has_line "$out" 'capacity=unknown' 'analyze with unknown storage'
+has_line "$out" 'fits=unknown' 'analyze fits unknown'
+pass 'size estimate'
+
+# exact check after the download
+size_setup() {
+	new_root
+	profile_ready
+	ubi_fixture
+	mkhook "$root/$user_hooks" 90-mark '[ "$1" = pre-upgrade ] && : > "$OU_ROOT/pre-upgrade-ran"; exit 0'
+}
+
+size_setup
+printf '61000000\n' > "$MOCK_DIR/owut.image-size"
+ou upgrade 25.12.6
+want_rc 3 'oversized image is refused'
+has "$err" '61000000' 'refusal shows the image size'
+has "$err" "$ubi_capacity" 'refusal shows the capacity'
+has "$err" 'image remove' 'refusal hints at moving packages to restore'
+[ ! -e "$root/pre-upgrade-ran" ] || fail 'pre-upgrade hooks must not run for an oversized image'
+[ ! -e "$OU_IMAGE" ] || fail 'oversized image must be removed'
+eq "$(cat "$(cfg phase)")" idle 'phase stays idle after the size refusal'
+[ ! -e "$(cfg target-version)" ] || fail 'target version must not be written'
+hasnt "$MOCK_DIR/owut.log" 'install --image' 'nothing is flashed'
+printf '1000000\n' > "$MOCK_DIR/owut.image-size"
+ou upgrade 25.12.6
+want_rc 0 'image that fits'
+[ -e "$root/pre-upgrade-ran" ] || fail 'pre-upgrade hooks run for an image that fits'
+
+size_setup
+printf '61000000\n' > "$MOCK_DIR/owut.image-size"
+uci_db openwrt-upgrade.main.size_check 0
+ou upgrade 25.12.6
+want_rc 0 'size_check=0 only warns'
+has "$err" 'warning:' 'size_check=0 prints a warning'
+eq "$(cat "$(cfg phase)")" prepared 'size_check=0 continues'
+
+new_root
+printf '61000000\n' > "$MOCK_DIR/owut.image-size"
+profile_ready
+ou upgrade 25.12.6
+want_rc 0 'unknown capacity does not refuse'
+has "$err" 'capacity is unknown' 'unknown capacity is a warning'
+
+# RAM check before the download
+size_setup
+printf 'MemAvailable:      29000 kB\n' > "$root/proc/meminfo"
+ou upgrade 25.12.6
+want_rc 3 'not enough RAM for the current image'
+has "$err" 'not enough free memory' 'RAM refusal message'
+hasnt "$MOCK_DIR/owut.log" download 'no download without enough RAM'
+eq "$(cat "$(cfg phase)")" idle 'phase stays idle after the RAM refusal'
+printf 'MemAvailable:      31000 kB\n' > "$root/proc/meminfo"
+ou upgrade 25.12.6
+want_rc 0 'enough RAM'
+new_root
+profile_ready
+printf 'MemAvailable:      30000 kB\n' > "$root/proc/meminfo"
+ou upgrade 25.12.6
+want_rc 3 'unknown sizes use a 32 MiB floor'
+printf 'MemAvailable:      40000 kB\n' > "$root/proc/meminfo"
+ou upgrade 25.12.6
+want_rc 0 'unknown sizes: enough RAM above the floor'
+
+# check: default version, size lines, repositories mode
+size_setup
+cat > "$MOCK_DIR/owut.dump" <<'EOF'
+{
+  "device": {"arch": "aarch64_generic", "target": "example/target", "board": "example,router", "fstype": "squashfs"},
+  "server_limits": {"max_rootfs_size": 536870912},
+  "release": {"branch": "25.12", "branches": {"25.12": {"latest": "25.12.6", "versions": ["25.12.5", "25.12.6"]}}}
+}
+EOF
+ou check
+want_rc 0 'check without a version'
+has "$MOCK_DIR/owut.log" '--version-to 25.12.6' 'default version is the latest of the branch'
+has_line "$out" 'target_version=25.12.6' 'check prints the target version'
+has_line "$out" "capacity=$ubi_capacity" 'check prints the capacity'
+has_line "$out" "current_image=$ubi_current" 'check prints the current image size'
+has_line "$out" 'image_size=6' 'check prints the exact image size'
+has_line "$out" 'fits=yes' 'check fits'
+[ ! -e "$OU_IMAGE" ] || fail 'check removes the downloaded image'
+eq "$(cat "$(cfg phase)")" idle 'check leaves the phase alone'
+printf '61000000\n' > "$MOCK_DIR/owut.image-size"
+ou check 25.12.6
+want_rc 3 'check refuses an oversized image'
+has_line "$out" 'fits=no' 'check fits=no'
+[ ! -e "$OU_IMAGE" ] || fail 'check removes an oversized image'
+printf '1\n' > "$MOCK_DIR/owut.dump-rc"
+ou check
+want_rc 1 'check without a version fails when owut dump fails'
+rm -f "$MOCK_DIR/owut.dump-rc"
+printf 'prepared\n' > "$(cfg phase)"
+ou check 25.12.6
+want_rc 4 'check during an upgrade'
+printf 'idle\n' > "$(cfg phase)"
+core_run default_version > "$out"
+eq "$(cat "$out")" 25.12.6 'default_version'
+# every owut call disables the repositories
+if grep -vF -- '--repositories-mode disable' "$MOCK_DIR/owut.log" > "$out"; then fail "owut call without --repositories-mode disable: $(cat "$out")"; fi
+size_setup
+ou upgrade 25.12.6
+want_rc 0 'upgrade for the repositories mode check'
+if grep -vF -- '--repositories-mode disable' "$MOCK_DIR/owut.log" > "$out"; then fail "owut call without --repositories-mode disable: $(cat "$out")"; fi
+has "$MOCK_DIR/owut.log" 'download --version-to 25.12.6' 'download is called'
+has "$MOCK_DIR/owut.log" 'install --image' 'install is called'
+pass 'image size check'
 
 # ---------- first boot ----------
 

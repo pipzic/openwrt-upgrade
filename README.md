@@ -6,7 +6,7 @@ owner explicitly chose to bake in. Everything else from the user's profile is in
 repositories after the flash. Every component saves and restores its own state through hooks; extroot,
 third-party apk feeds and Docker are built in.
 
-**Status:** blocks M1 (package layout, core) and M2 (hooks) are done. The image size check (M3), the feed
+**Status:** blocks M1 (package layout, core), M2 (hooks) and M3 (image size check) are done. The feed
 and installer (M5) and the full documentation (M5) come later. This code never flashes a router by
 itself: installing the package and the checks are safe, and a flash starts only with the explicit command
 `openwrt-upgrade upgrade <version>`.
@@ -40,7 +40,8 @@ State lives in `/etc/openwrt-upgrade/`: `packages` (profile), `world`, `phase`, 
 | `list disabled_hook` | hook name without the `NN-` prefix |
 | `hook_timeout` | time limit of one hook, in seconds |
 | `retry_limit` | how many times a hook that returns 75 is retried |
-| `size_check` | reserved for M3 |
+| `size_check` | `1` (default): an image larger than the flash capacity is refused; `0`: only a warning |
+| `min_overlay_kb` | room kept for the new overlay when the flash capacity is computed (default `2048`) |
 | `extroot.keep` | directories that move to the external disk unchanged (default `/opt`) |
 
 ## Commands
@@ -49,13 +50,13 @@ State lives in `/etc/openwrt-upgrade/`: `packages` (profile), `world`, `phase`, 
 openwrt-upgrade status | packages | analyze | hooks | log [lines]
 openwrt-upgrade add <package> | remove <package>
 openwrt-upgrade image add <package> | image remove <package>   # a third-party package cannot go to the image (exit 2)
-openwrt-upgrade check [version]     # owut check, installs nothing
+openwrt-upgrade check [version]     # owut check and a test download, installs nothing; default: latest of the current branch
 openwrt-upgrade upgrade <version>   # downloads the image and flashes it
 openwrt-upgrade resume | restore | retry | save | detect
 ```
 
 Output is `key=value` lines or tab separated values. Exit codes: 0 ok, 1 failure, 2 invalid input,
-3 does not fit (M3), 4 wrong phase, 75 busy or try later.
+3 does not fit (image larger than the flash, or not enough free memory), 4 wrong phase, 75 busy or try later.
 
 ## Hooks API
 
@@ -89,14 +90,56 @@ Built-in hooks:
 
 ## Upgrade and restore flow
 
-`upgrade`: lock, check phase and profile, collect the image set (UCI and hooks), `owut download`, save the
-profile, `pre-upgrade`, phase `prepared`, `owut install`. After the flash `firstboot` sets `staged` and
+`upgrade`: lock, check phase and profile, collect the image set (UCI and hooks), size estimate and memory
+check, `owut download`, exact size check, save the profile, `pre-upgrade`, phase `prepared`, `owut install`. After the flash `firstboot` sets `staged` and
 runs the hooks. The daemon (every 60 seconds) restores when the phase is `staged`: `pre-restore`,
 `apk update`, install the packages one by one (`apk add --simulate`: a package that would upgrade base
 packages is skipped with a warning), `post-restore`, phase `idle`. A failing package is a warning; it
 stays in the profile and `openwrt-upgrade retry` installs it again. A failing third-party feed is a
 warning too; only an official repository makes the restore wait. The reboot after the extroot is prepared
 happens once `/sysupgrade.tgz` is gone.
+
+## Image size check
+
+An image that is larger than the flash would brick the upgrade, so the size is checked twice. Sizes are
+bytes or `unknown`.
+
+**Flash capacity** (`capacity=`), the room for the new kernel and rootfs:
+
+- UBI (an mtd named `ubi` and `/sys/class/ubi/ubi0`): `(total_eraseblocks - reserved_for_bad - 4) *
+  eraseblock_size`, minus `min_overlay_kb`. The 4 blocks stand for the UBI layout and wear levelling
+  overhead; it is a conservative constant, not a measured value.
+- NOR or SPI flash (an mtd named `firmware`): the size of `firmware` minus `min_overlay_kb`.
+- Anything else (eMMC, x86 with ext4, unknown layouts): `unknown`. The checks below then only warn.
+
+**Current image** (`current_image=`): on UBI the `kernel` and `rootfs` volumes; on NOR the `firmware` size
+minus the `rootfs_data` partition, if there is one; otherwise `unknown`.
+
+**Estimate before the build** (`estimate=`, a warning only). There is no image size before the build, so
+the estimate is the current image, minus the package files (`S:` in `/rom/lib/apk/db/installed`) of
+profile packages that the new image does not bake in, plus the package file sizes (`apk query`) of
+packages that are baked in but are not in the current image. Dependencies of added packages are not
+counted, and package files are larger than the squashfs they end up in, so the number is conservative. If
+a size is not known, the estimate is `unknown` and the package is named. When the estimate is above the
+capacity, a warning says which baked packages to move to restore (`openwrt-upgrade image remove <pkg>`).
+
+**Memory check** (before the download): the image is built and kept in RAM, so `MemAvailable` must exceed
+1.5 times the larger of the estimate and the current image, plus 16 MiB (32 MiB when both are unknown).
+Otherwise the command stops with exit 3 and downloads nothing.
+
+**Exact check** (after the download, before the `pre-upgrade` hooks): the image file is compared with the
+capacity. A larger image stops the upgrade with exit 3, the phase stays `idle` and the image is removed.
+With `size_check 0` this is a warning. An unknown capacity is always a warning.
+
+`analyze` prints `capacity=`, `current_image=`, `estimate=` and `fits=yes|no|unknown`. `check` does the same
+and then downloads the image (a test download, removed afterwards; `upgrade` downloads it again), and prints
+`target_version=`, `image_size=` and `fits=` for the real file. Without a version `check` uses the latest
+release of the current branch from `owut dump`.
+
+Every `owut` call passes `--repositories-mode disable`: third-party feeds usually have no `index.json`,
+which `owut` would need otherwise, and third-party packages are never baked in (they are restored after
+the flash). If the running image was built with an ASU defaults script (`99-asu-defaults`), the first-boot
+script of this package replaces it.
 
 ## Development checks
 
@@ -109,6 +152,6 @@ It runs `tests/run.sh` under `sh` and `dash`, and `shellcheck -s sh` on all shel
 
 ## Limitations
 
-- No image size check yet (M3); `image_size=unknown`.
+- The flash capacity is known only for UBI and NOR layouts; elsewhere the size check is a warning.
 - The restore never upgrades installed base packages; they change only by flashing.
 - Only official repositories can serve packages baked into the image.
