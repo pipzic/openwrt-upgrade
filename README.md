@@ -6,8 +6,8 @@ owner explicitly chose to bake in. Everything else from the user's profile is in
 repositories after the flash. Every component saves and restores its own state through hooks; extroot,
 third-party apk feeds and Docker are built in.
 
-**Status:** blocks M1 (package layout, core), M2 (hooks), M3 (image size check) and M4 (LuCI app) are done. The feed
-and installer (M5) and the full documentation (M5) come later. This code never flashes a router by
+**Status:** package layout, hooks, image size check, LuCI app, signed apk feed, CI and installer are done. The
+feed is published at `https://pipzic.github.io/openwrt-upgrade/<series>/packages.adb`. This code never flashes a router by
 itself: installing the package and the checks are safe, and a flash starts only with the explicit command
 `openwrt-upgrade upgrade <version>`.
 
@@ -28,13 +28,73 @@ packages/luci-app-openwrt-upgrade/  LuCI app (PKGARCH:=all), see "LuCI app"
   htdocs/luci-static/resources/              the four views and a shared module
   po/ru/openwrt-upgrade.po                   Russian translation
 scripts/check.sh                     tests (sh and dash), LuCI file checks and shellcheck
+scripts/build.sh, sign-feed.sh       SDK build and apk index signing (build host, bash)
+scripts/test.sh, test-in-rootfs.sh   container tests of the signed feed
+scripts/install-local.sh             copies the layout into a root (used by the tests)
 tests/run.sh, tests/rpcd.sh          tests of the command and of the rpcd plugin, on mocks
-install.sh                           local install of the layout (until the feed exists)
-versions.env, CHANGELOG.md           version of the package and its history
+install.sh                           feed installer for routers
+keys/                                public keys: OpenWrt usign key for the SDK check, the feed key
+Dockerfile, .github/workflows/       builder image and CI
+versions.env, CHANGELOG.md           versions and history
+LICENSE, NOTICE                      Apache-2.0 and notices
 ```
 
 State lives in `/etc/openwrt-upgrade/`: `packages` (profile), `world`, `phase`, `target-version`,
 `from-release`, `backup-id`, `upgrade.log`, `warnings`, `result`, `state/<hook>/`.
+
+## Install
+
+The official OpenWrt repositories must stay enabled: they supply `owut`, `jsonfilter` and LuCI. With
+[`install.sh`](install.sh):
+
+```sh
+uclient-fetch -q -O - https://raw.githubusercontent.com/pipzic/openwrt-upgrade/main/install.sh | sh
+```
+
+It installs `openwrt-upgrade`, and `luci-app-openwrt-upgrade` when LuCI is installed. To choose the
+packages, pass them as arguments (`sh -s -- openwrt-upgrade`). To review the script first, download it and read it.
+
+Or paste the steps over SSH. `KEY_SHA256` is the checksum from the [Security](#security) section:
+
+```sh
+(
+  set -e
+  . /etc/openwrt_release
+  SERIES=$(echo "$DISTRIB_RELEASE" | sed -n 's/^\([0-9]*\.[0-9]*\).*/\1/p')
+  FEED=https://pipzic.github.io/openwrt-upgrade
+  KEY_SHA256=2c5d8b123ab3ab05f7e650f02614e0a2f118380d8e50d6cf6f358e5d92f8a5dd
+  umask 077
+  TMP_KEY=$(mktemp /tmp/openwrt-upgrade-key.XXXXXX)
+  trap 'rm -f "$TMP_KEY"' EXIT INT TERM
+  uclient-fetch -q -O "$TMP_KEY" "$FEED/openwrt-upgrade.pem"
+  echo "$KEY_SHA256  $TMP_KEY" | sha256sum -c -
+  umask 022
+  mkdir -p /etc/apk/keys /etc/apk/repositories.d
+  mv "$TMP_KEY" /etc/apk/keys/openwrt-upgrade.pem
+  echo "$FEED/$SERIES/packages.adb" > /etc/apk/repositories.d/openwrt-upgrade.list
+  apk update > /tmp/apk-update.log 2>&1 || { cat /tmp/apk-update.log; exit 1; }
+  cat /tmp/apk-update.log
+  if grep -qi untrusted /tmp/apk-update.log; then rm -f /etc/apk/repositories.d/openwrt-upgrade.list; echo untrusted index >&2; exit 1; fi
+  apk add openwrt-upgrade                       # optional: luci-app-openwrt-upgrade
+)
+```
+
+## Update
+
+```sh
+apk update
+apk add --upgrade openwrt-upgrade luci-app-openwrt-upgrade
+```
+
+Leave out `luci-app-openwrt-upgrade` if you do not use the web interface. The feed list and key are kept through a
+flash (`/lib/upgrade/keep.d`); on a change of series the `20-feeds` hook rewrites the series in the list.
+
+## Remove
+
+```sh
+apk del luci-app-openwrt-upgrade openwrt-upgrade
+rm /etc/apk/repositories.d/openwrt-upgrade.list /etc/apk/keys/openwrt-upgrade.pem
+```
 
 ## Settings in `/etc/config/openwrt-upgrade`
 
@@ -171,6 +231,53 @@ The ACL `luci-app-openwrt-upgrade` grants read access to `status`, `packages`, `
 `analyze`, `check` and the UCI config; write access to `package_add`, `package_remove`, `image_set`, `upgrade`,
 `retry`, `resume` and the UCI config.
 
+## Feed layout
+
+One build and one index per release series, because both packages are architecture independent (`noarch`):
+
+```text
+<pages>/25.12/packages.adb              signed index
+<pages>/25.12/*.apk                     openwrt-upgrade, luci-app-openwrt-upgrade
+<pages>/openwrt-upgrade.pem             the public key
+```
+
+The installer picks the series from `DISTRIB_RELEASE` (`25.12.6` gives `25.12`). Versions are in `versions.env`;
+bump `PACKAGE_RELEASE` for every change, because `apk` only upgrades to a higher version.
+
+## Build
+
+On a Linux x86_64 host with Docker (the SDK runs only on linux/amd64):
+
+```sh
+docker build --platform linux/amd64 --tag openwrt-upgrade-builder .
+docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" --env HOME=/tmp \
+  --volume "$PWD/out:/out" openwrt-upgrade-builder /opt/openwrt-upgrade/scripts/build.sh
+```
+
+`build.sh` downloads the SDK of `SDK_RELEASE`, verifies it against OpenWrt's signed checksums, builds both
+packages and checks that the official repositories satisfy their dependencies. Signing needs the private key
+and happens in CI only (`scripts/sign-feed.sh`, secret `APK_SIGNING_KEY` in the `github-pages` environment). CI
+(`.github/workflows/build.yml`) runs `scripts/check.sh`, builds, signs, installs the signed feed into a fresh
+official rootfs container (install, wrong key, tampered package) and only then publishes to GitHub Pages.
+
+## Security
+
+Each package index is signed with this project's key; `apk` checks the signature and the package hashes. The
+private key is used only by the signing job. The public key is in [`keys/`](keys/) and published next to the
+feed; its SHA-256 is pinned in `install.sh`:
+
+```text
+KEY_SHA256=2c5d8b123ab3ab05f7e650f02614e0a2f118380d8e50d6cf6f358e5d92f8a5dd
+```
+
+A valid signature shows only that this repository published the package, not that the code is safe; the
+scripts are all in this repository. `openwrt-upgrade` is a separate project from OpenWrt and `owut` and is not
+affiliated with them.
+
+## License
+
+[Apache License 2.0](LICENSE). See [NOTICE](NOTICE).
+
 ## Development checks
 
 ```sh
@@ -180,7 +287,7 @@ sh scripts/check.sh
 It runs `tests/run.sh` and `tests/rpcd.sh` under `sh` and `dash` (the rpcd tests need `jq`, which stands in
 for the OpenWrt-only `jsonfilter`), checks the LuCI files (`jq empty` on the JSON, `node --check` on the views,
 `msgfmt -c` on the translation; the last two are skipped with a note when the tool is missing) and runs
-`shellcheck -s sh` on all shell files of the package. `dash`, `jq` and `shellcheck` are required. The repository contains only `example.org` and RFC 5737 addresses.
+`shellcheck -s sh` on all shell files of the package. `dash`, `jq` and `shellcheck` are required. The repository contains only `example.org`, RFC 5737 addresses and the public project URLs.
 
 ## Limitations
 

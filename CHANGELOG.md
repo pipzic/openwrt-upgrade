@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0-r4 - 2026-12-14
+
+- Signed apk feed, one index per release series (`<pages>/25.12/packages.adb`, key `<pages>/openwrt-upgrade.pem`):
+  SDK build (`scripts/build.sh`), signing (`scripts/sign-feed.sh`), container tests of install, wrong key and a
+  tampered package, and a GitHub Actions workflow that lints, builds, signs, tests and publishes.
+- `install.sh` is now the feed installer (pinned key checksum); the old local copy is `scripts/install-local.sh`.
+- The feed list and key of this feed are kept through a flash (`keep.d`).
+- Apache-2.0 license and NOTICE; runtime-only dependencies (`owut`, `jsonfilter`, `luci-base`) no longer pull
+  their build into the SDK.
+
 ## 0.3.0-r3 - 2026-12-14
 
 - New package `luci-app-openwrt-upgrade`: LuCI pages under System, Upgrade (Status, Packages, Settings,

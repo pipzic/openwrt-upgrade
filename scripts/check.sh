@@ -52,11 +52,19 @@ printf '== shellcheck\n'
 if command -v shellcheck > /dev/null 2>&1; then
 	{ find "$project/packages" "$project/scripts" "$project/tests" -type f; printf '%s\n' "$project/install.sh"; } > "$work/all"
 	: > "$work/shell"
+	: > "$work/bash"
 	while IFS= read -r file; do
-		if head -n 1 "$file" | grep -q '^#!.*sh'; then printf '%s\n' "$file" >> "$work/shell"; fi
+		case $(head -n 1 "$file") in
+			'#!'*bash*) printf '%s\n' "$file" >> "$work/bash" ;;
+			'#!'*sh*) printf '%s\n' "$file" >> "$work/shell" ;;
+		esac
 	done < "$work/all"
+	# common.sh is sourced and has no shebang; its directive makes it bash.
+	printf '%s\n' "$project/scripts/common.sh" >> "$work/bash"
 	xargs shellcheck -s sh < "$work/shell" || status=1
-	printf 'checked %s files\n' "$(wc -l < "$work/shell" | tr -d ' ')"
+	# Build-host scripts are bash (they run in the builder image, never on a router).
+	xargs shellcheck -s bash -x < "$work/bash" || status=1
+	printf 'checked %s sh and %s bash files\n' "$(wc -l < "$work/shell" | tr -d ' ')" "$(wc -l < "$work/bash" | tr -d ' ')"
 else
 	printf 'shellcheck not found\n' >&2
 	status=1

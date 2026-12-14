@@ -2,16 +2,16 @@
 # openwrt-upgrade -- upgrade OpenWrt by a full image flash and restore the extra
 # packages afterwards. Shell only, so the package is architecture independent.
 #
-# #!TODO: add PKG_LICENSE and PKG_LICENSE_FILES once the repository has a license.
-#
 
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=openwrt-upgrade
-# build.sh (M5) substitutes these two values from versions.env.
-PKG_VERSION:=0.3.0
-PKG_RELEASE:=3
+# scripts/build.sh substitutes these two values from versions.env.
+PKG_VERSION:=0.4.0
+PKG_RELEASE:=4
 
+PKG_LICENSE:=Apache-2.0
+PKG_LICENSE_FILES:=LICENSE
 PKG_MAINTAINER:=openwrt-upgrade contributors
 
 include $(INCLUDE_DIR)/package.mk
@@ -21,7 +21,8 @@ define Package/openwrt-upgrade
   CATEGORY:=Utilities
   TITLE:=Image-based upgrade with package restore
   PKGARCH:=all
-  DEPENDS:=+owut +jsonfilter
+  # Runtime only: owut and jsonfilter need no build here, so the SDK must not compile them.
+  EXTRA_DEPENDS:=owut (>=0), jsonfilter (>=0)
 endef
 
 define Package/openwrt-upgrade/description

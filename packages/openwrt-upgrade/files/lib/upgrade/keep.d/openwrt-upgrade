@@ -6,3 +6,5 @@
 /etc/openwrt-upgrade/
 /etc/config/openwrt-upgrade
 /lib/upgrade/keep.d/openwrt-upgrade
+/etc/apk/repositories.d/openwrt-upgrade.list
+/etc/apk/keys/openwrt-upgrade.pem

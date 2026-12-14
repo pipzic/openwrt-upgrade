@@ -3,7 +3,7 @@
 # Everything happens in a temporary root with mocks for uci, apk, owut, docker, block and mount.
 # TEST_SH names the shell that runs the package scripts (they call "sh"; a shim on PATH maps it).
 
-# shellcheck disable=SC1090,SC2016,SC2034,SC2086,SC2115  # sourcing the tool, mock scripts in quotes, $ROOT-relative globs
+# shellcheck disable=SC1090,SC1091,SC2016,SC2034,SC2086,SC2115  # sourcing the tool, mock scripts in quotes, $ROOT-relative globs
 set -eu
 
 project=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
@@ -273,7 +273,7 @@ rm -rf "$iroot"
 mkdir -p "$iroot/etc/openwrt-upgrade" "$iroot/etc/apk"
 printf 'block-mount\n' > "$iroot/etc/apk/world"
 printf 'htop\n' > "$iroot/etc/openwrt-upgrade/packages"
-OU_ROOT="$iroot" sh "$project/install.sh" > "$out" 2>&1 || fail "install.sh: $(cat "$out")"
+OU_ROOT="$iroot" sh "$project/scripts/install-local.sh" > "$out" 2>&1 || fail "install-local.sh: $(cat "$out")"
 for f in usr/sbin/openwrt-upgrade etc/init.d/openwrt-upgrade usr/libexec/openwrt-upgrade/detect usr/libexec/openwrt-upgrade/extroot-stage \
 	usr/libexec/openwrt-upgrade/firstboot usr/share/openwrt-upgrade/hooks.d/10-extroot usr/share/openwrt-upgrade/hooks.d/20-feeds \
 	usr/share/openwrt-upgrade/hooks.d/50-docker lib/upgrade/keep.d/openwrt-upgrade etc/config/openwrt-upgrade; do
@@ -281,13 +281,29 @@ for f in usr/sbin/openwrt-upgrade etc/init.d/openwrt-upgrade usr/libexec/openwrt
 done
 eq "$(cat "$iroot/etc/openwrt-upgrade/packages")" htop 'profile survives the install'
 for entry in /usr/sbin/openwrt-upgrade /usr/libexec/openwrt-upgrade/ /usr/share/openwrt-upgrade/ /etc/init.d/openwrt-upgrade \
-	/etc/rc.d/S98openwrt-upgrade /etc/openwrt-upgrade/ /etc/config/openwrt-upgrade /lib/upgrade/keep.d/openwrt-upgrade; do
+	/etc/rc.d/S98openwrt-upgrade /etc/openwrt-upgrade/ /etc/config/openwrt-upgrade /lib/upgrade/keep.d/openwrt-upgrade \
+	/etc/apk/repositories.d/openwrt-upgrade.list /etc/apk/keys/openwrt-upgrade.pem; do
 	has_line "$iroot/lib/upgrade/keep.d/openwrt-upgrade" "$entry" 'keep.d'
 done
 printf "option autosave '0'\n" >> "$iroot/etc/config/openwrt-upgrade"
-OU_ROOT="$iroot" sh "$project/install.sh" > "$out" 2>&1 || fail 'second install'
+OU_ROOT="$iroot" sh "$project/scripts/install-local.sh" > "$out" 2>&1 || fail 'second install'
 has "$iroot/etc/config/openwrt-upgrade" "option autosave '0'" 'edited config is kept'
 pass 'install'
+
+# ---------- feed installer ----------
+
+# The checksum pinned in install.sh and README must be the one of the published public key.
+key_sum=$(sha256sum "$project/keys/openwrt-upgrade.pem" 2> /dev/null || shasum -a 256 "$project/keys/openwrt-upgrade.pem")
+key_sum=${key_sum%% *}
+has "$project/install.sh" "KEY_SHA256=$key_sum" 'install.sh pins the checksum of keys/openwrt-upgrade.pem'
+has "$project/README.md" "KEY_SHA256=$key_sum" 'README pins the checksum of keys/openwrt-upgrade.pem'
+# The versions file feeds the build; both packages must carry its version.
+. "$project/versions.env"
+for mk in "$project"/packages/*/Makefile; do
+	has "$mk" "PKG_VERSION:=$PACKAGE_VERSION" "Makefile version matches versions.env: ${mk##*/packages/}"
+	has "$mk" "PKG_RELEASE:=$PACKAGE_RELEASE" "Makefile release matches versions.env: ${mk##*/packages/}"
+done
+pass 'feed installer and versions'
 
 # ---------- profile: init, save, add, remove ----------
 

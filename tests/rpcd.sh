@@ -9,7 +9,9 @@ set -eu
 project=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
 plugin="$project/packages/luci-app-openwrt-upgrade/root/usr/libexec/rpcd/openwrt-upgrade"
 test_dir=$(mktemp -d)
-trap 'rm -rf "$test_dir"' EXIT HUP INT TERM
+# Release held fake jobs and give them a moment to write their exit files, so the removal does
+# not race with a job still writing ("Directory not empty").
+trap 'touch "$test_dir/mock/release" 2> /dev/null || :; sleep 1; rm -rf "$test_dir" 2> /dev/null || rm -rf "$test_dir"' EXIT HUP INT TERM
 
 bin="$test_dir/bin"
 mock="$test_dir/mock"
@@ -38,7 +40,8 @@ cmd=$1
 printf '%s\n' "$*" >> "$d/calls"
 if [ -f "$d/hold" ]; then
 	case $cmd in
-		analyze | check | upgrade | retry) while [ ! -f "$d/release" ]; do sleep 1; done ;;
+		# The loop also ends when the test directory is gone, so an aborted run leaves no process behind.
+		analyze | check | upgrade | retry) while [ ! -f "$d/release" ] && [ -d "$d" ]; do sleep 1; done ;;
 	esac
 fi
 if [ -f "$d/err.$cmd" ]; then

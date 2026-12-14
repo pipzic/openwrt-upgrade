@@ -1,0 +1,11 @@
+openwrt-upgrade
+Copyright openwrt-upgrade contributors
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+openwrt-upgrade drives owut (OpenWrt Upgrade Tool, https://github.com/efahl/owut),
+which is a separate project that is installed as a package dependency and is not
+included here. The published packages contain only this repository's shell scripts,
+LuCI views and translation.
+
+Packages are built with the OpenWrt SDK (https://openwrt.org). This project is not
+affiliated with or endorsed by OpenWrt or the owut project.

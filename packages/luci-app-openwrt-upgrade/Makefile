@@ -5,14 +5,16 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-openwrt-upgrade
-# build.sh (M5) substitutes these two values from versions.env.
-PKG_VERSION:=0.3.0
-PKG_RELEASE:=3
+# scripts/build.sh substitutes these two values from versions.env.
+PKG_VERSION:=0.4.0
+PKG_RELEASE:=4
 
+PKG_LICENSE:=Apache-2.0
+PKG_LICENSE_FILES:=LICENSE
 PKG_MAINTAINER:=openwrt-upgrade contributors
 
 LUCI_TITLE:=LuCI support for openwrt-upgrade
-LUCI_DEPENDS:=+openwrt-upgrade +jsonfilter
+LUCI_DEPENDS:=+openwrt-upgrade
 LUCI_PKGARCH:=all
 
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)
@@ -25,8 +27,8 @@ define Package/$(PKG_NAME)
   SUBMENU:=3. Applications
   TITLE:=$(LUCI_TITLE)
   DEPENDS:=$(LUCI_DEPENDS)
-  # Runtime only: the view files need no LuCI build, so the SDK must not compile it.
-  EXTRA_DEPENDS:=luci-base (>=0)
+  # Runtime only: the view files need no LuCI or jsonfilter build, so the SDK must not compile it.
+  EXTRA_DEPENDS:=luci-base (>=0), jsonfilter (>=0)
   PKGARCH:=$(LUCI_PKGARCH)
 endef
 
@@ -42,7 +44,7 @@ endef
 define Build/Configure
 endef
 
-# PO2LMO is passed in by scripts/build.sh (M5), built from the SDK's LuCI feed.
+# PO2LMO is passed in by scripts/build.sh, built from the SDK's LuCI feed.
 define Build/Compile
 	$(PO2LMO) ./po/ru/openwrt-upgrade.po $(PKG_BUILD_DIR)/openwrt-upgrade.ru.lmo
 endef
