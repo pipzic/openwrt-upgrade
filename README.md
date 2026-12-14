@@ -14,7 +14,7 @@ itself: installing the package and the checks are safe, and a flash starts only 
 ## Layout
 
 ```text
-packages/openwrt-upgrade/            package Makefile (package.mk, PKGARCH:=all, DEPENDS:=+owut)
+packages/openwrt-upgrade/            package Makefile (package.mk, PKGARCH:=all, EXTRA_DEPENDS:=owut, jsonfilter)
   files/usr/sbin/openwrt-upgrade     core
   files/etc/init.d/openwrt-upgrade   procd service, START=98, runs `openwrt-upgrade daemon`
   files/etc/config/openwrt-upgrade   settings (UCI)
