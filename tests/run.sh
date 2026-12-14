@@ -122,6 +122,9 @@ case $1 in
 				else
 					printf 'image\n' > "$2"
 				fi
+				# Like the real owut: side files next to the image.
+				printf '{}\n' > "${2%.*}-manifest.json"
+				printf 'sum\n' > "${2%.*}.sha256sums"
 			fi
 			shift
 		done
@@ -225,7 +228,7 @@ cfg() { printf '%s\n' "$root/etc/openwrt-upgrade/$1"; }
 uci_db() { printf '%s=%s\n' "$1" "$2" >> "$MOCK_DIR/uci.db"; }
 
 new_root() {
-	rm -rf "$root" "$MOCK_DIR" "$MOCK_DISK" "$MOCK_DISK_OUT" "$OU_IMAGE"
+	rm -rf "$root" "$MOCK_DIR" "$MOCK_DISK" "$MOCK_DISK_OUT" "$OU_IMAGE" "${OU_IMAGE%.*}-manifest.json" "${OU_IMAGE%.*}.sha256sums"
 	mkdir -p "$root" "$MOCK_DIR"
 	cp -R "$files/." "$root/"
 	mkdir -p "$root/etc/apk/repositories.d" "$root/etc/apk/keys" "$root/overlay/upper" "$root/proc" "$root/var/run"
@@ -949,7 +952,8 @@ has "$err" '61000000' 'refusal shows the image size'
 has "$err" "$ubi_capacity" 'refusal shows the capacity'
 has "$err" 'image remove' 'refusal hints at moving packages to restore'
 [ ! -e "$root/pre-upgrade-ran" ] || fail 'pre-upgrade hooks must not run for an oversized image'
-[ ! -e "$OU_IMAGE" ] || fail 'oversized image must be removed'
+[ ! -e "$OU_IMAGE" ] && [ ! -e "${OU_IMAGE%.*}-manifest.json" ] && [ ! -e "${OU_IMAGE%.*}.sha256sums" ] \
+	|| fail 'oversized image and owut side files must be removed'
 eq "$(cat "$(cfg phase)")" idle 'phase stays idle after the size refusal'
 [ ! -e "$(cfg target-version)" ] || fail 'target version must not be written'
 hasnt "$MOCK_DIR/owut.log" 'install --image' 'nothing is flashed'
@@ -1010,7 +1014,8 @@ has_line "$out" "capacity=$ubi_capacity" 'check prints the capacity'
 has_line "$out" "current_image=$ubi_current" 'check prints the current image size'
 has_line "$out" 'image_size=6' 'check prints the exact image size'
 has_line "$out" 'fits=yes' 'check fits'
-[ ! -e "$OU_IMAGE" ] || fail 'check removes the downloaded image'
+[ ! -e "$OU_IMAGE" ] && [ ! -e "${OU_IMAGE%.*}-manifest.json" ] && [ ! -e "${OU_IMAGE%.*}.sha256sums" ] \
+	|| fail 'check removes the downloaded image and owut side files'
 eq "$(cat "$(cfg phase)")" idle 'check leaves the phase alone'
 printf '61000000\n' > "$MOCK_DIR/owut.image-size"
 ou check 25.12.6

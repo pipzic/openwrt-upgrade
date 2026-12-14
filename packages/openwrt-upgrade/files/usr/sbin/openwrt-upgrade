@@ -42,6 +42,13 @@ REAL_LOG=
 
 # ---------- helpers ----------
 
+# image_cleanup <image>: removes the image and the files owut writes next to it
+# (<name>-manifest.json, <name>.sha256sums), which would otherwise stay in /tmp.
+image_cleanup() {
+	[ -n "${1-}" ] || return 0
+	rm -f "$1" "${1%.*}-manifest.json" "${1%.*}.sha256sums"
+}
+
 die() {
 	local code="$1"
 	shift
@@ -724,9 +731,9 @@ cmd_check() {
 	owut check "$@" --version-to "$version" || die 1 'owut check failed'
 	# The image is removed after the check; upgrade downloads it again.
 	image_file=${OU_IMAGE:-/tmp/openwrt-upgrade-firmware.bin}
-	rm -f "$image_file"
+	image_cleanup "$image_file"
 	IMAGE_FILE=$image_file
-	trap 'rm -f "$IMAGE_FILE"; lock_release' EXIT
+	trap 'image_cleanup "$IMAGE_FILE"; lock_release' EXIT
 	owut download --version-to "$version" --image "$image_file" "$@" || die 1 'firmware download failed'
 	[ -s "$image_file" ] || die 1 'firmware was not produced'
 	size_check_image "$image_file" || rc=$?
@@ -756,10 +763,10 @@ cmd_upgrade() {
 	[ -z "$image" ] || set -- "$@" --add "$(printf '%s' "$image" | tr '\n' ' ' | sed 's/ $//')"
 	if [ "$version" = "$current" ]; then set -- "$@" --force; fi
 	image_file=${OU_IMAGE:-/tmp/openwrt-upgrade-firmware.bin}
-	rm -f "$image_file"
+	image_cleanup "$image_file"
 	# The image lives in RAM: remove it on every failure exit; success keeps it for the flash.
 	IMAGE_FILE=$image_file
-	trap 'rm -f "$IMAGE_FILE"; lock_release' EXIT
+	trap 'image_cleanup "$IMAGE_FILE"; lock_release' EXIT
 	owut download --version-to "$version" --image "$image_file" "$@" || die 1 'firmware download failed'
 	[ -s "$image_file" ] || die 1 'firmware was not produced'
 	# An image that does not fit stops here: before the hooks, phase still idle, image removed by the trap.

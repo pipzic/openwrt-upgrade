@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1-r5 - 2026-12-14
+
+- Fix: `check` and a failed `upgrade` now also remove the files `owut` writes next to the image
+  (`<image>-manifest.json`, `<image>.sha256sums`), so nothing stays in `/tmp`.
+
 ## 0.4.0-r4 - 2026-12-14
 
 - Signed apk feed, one index per release series (`<pages>/25.12/packages.adb`, key `<pages>/openwrt-upgrade.pem`):
