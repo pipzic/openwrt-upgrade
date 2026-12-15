@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.4-r11 - 2026-12-15
+
+- Status page: opening the page again while a check for updates is still running no longer shows "Another operation
+  is still running". The page joins the running check, as it already did for the package analysis.
+
 ## 0.6.3-r10 - 2026-12-15
 
 - Status and Packages pages: opening a page while the package analysis is already running no longer shows "Another

@@ -112,13 +112,13 @@ job_running() {
 	[ -n "$pid" ] && kill -0 "$pid" 2> /dev/null
 }
 
-# running_analysis <lock name>: prints the id of the running analyze job that holds the lock, if any.
-running_analysis() {
+# running_job <lock name> <kind>: prints the id of the running job of that kind that holds the lock, if any.
+running_job() {
 	local d
 	for d in "$RUN"/[0-9]*-[0-9]*; do
 		[ -d "$d" ] || continue
 		[ "$(cat "$d/lock" 2> /dev/null || printf lock)" = "$1" ] || continue
-		[ "$(cat "$d/kind" 2> /dev/null || :)" = analyze ] || continue
+		[ "$(cat "$d/kind" 2> /dev/null || :)" = "$2" ] || continue
 		[ -s "$d/exit" ] && continue
 		basename "$d"
 		return 0
@@ -127,9 +127,10 @@ running_analysis() {
 }
 
 # job_start <lock name> <command arguments>: takes the lock, starts the command in the background
-# and answers with the job id. A lock without a pid counts as busy, except that with JOB_REUSE=analyze
-# a running analyze job is answered with its own id instead (the caller wants the same result). The lock is "lock" for every
-# job except the light check, which uses "lock-check" (see method_check).
+# and answers with the job id. A lock without a pid counts as busy, except that with JOB_REUSE=<kind>
+# (analyze or check) a running job of that kind is answered with its own id instead: the caller wants
+# the same read-only result, e.g. a page opened twice. The lock is "lock" for every job except the
+# light check, which uses "lock-check" (see method_check).
 #!NOTE: a crash between mkdir and the pid write leaves a lock without a pid; it counts as busy
 # until the next boot, because /var/run is in RAM.
 job_start() {
@@ -139,8 +140,8 @@ job_start() {
 	mkdir -p "$RUN" || { emit_error failed 'cannot create the job directory'; return 1; }
 	chmod 0700 "$RUN"
 	if ! mkdir "$RUN/$lk" 2> /dev/null; then
-		if [ "${JOB_REUSE:-}" = analyze ] && job_running "$lk"; then
-			old=$(running_analysis "$lk") && {
+		if [ -n "${JOB_REUSE:-}" ] && job_running "$lk"; then
+			old=$(running_job "$lk" "$JOB_REUSE") && {
 				printf '{"job":"%s"}\n' "$old"
 				return 0
 			}
@@ -336,8 +337,8 @@ method_check() {
 	args=$(cat)
 	refresh=$(arg refresh "$args")
 	case $refresh in
-		'' | false | 0) job_start lock-check check || : ;;
-		true | 1) job_start lock-check check --refresh || : ;;
+		'' | false | 0) JOB_REUSE=check job_start lock-check check || : ;;
+		true | 1) JOB_REUSE=check job_start lock-check check --refresh || : ;;
 		*) emit_error invalid 'refresh must be true or false' ;;
 	esac
 }

@@ -331,7 +331,9 @@ call check
 jobc=$(jq -r .job "$out")
 case $jobc in '' | null) fail 'the light check starts while an analysis runs' ;; esac
 call check
-is .error.code busy 'a second light check while one runs is busy'
+is .job "$jobc" 'a second light check joins the running one'
+call check '{"refresh":true}'
+is .job "$jobc" 'a light check with refresh joins the running one too'
 call job_status "{\"job\":\"$jobc\"}"
 is .state running 'the light check runs next to the analysis'
 call job_status "{\"job\":\"$job1\"}"
