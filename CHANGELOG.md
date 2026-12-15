@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.2-r9 - 2026-12-15
+
+- Status page: the automatic update check no longer fails with "Another operation is still running" while the
+  package analysis runs. The light check is read-only, so the rpcd plugin gives it a lock of its own: it runs next to
+  an analysis or a build, and only two checks at once are refused.
+- Status page: "Upgrade steps" is a numbered list, matching the note about steps 1 and 2.
+- The Log tab is named "Upgrade log" (it no longer collides with the LuCI system log) and its button is
+  "Reload log".
+- Sizes use B, KiB, MiB or GiB with one decimal everywhere (a small package no longer shows "0.0 MiB").
+- Packages table: on screens up to 600 px wide each row is a stacked block with labels, and words are no longer
+  broken letter by letter.
+- Hooks table: the source "User" reads "Пользовательский" in Russian (the text is "User-defined" in English, so it
+  no longer picks up the LuCI translation of "User"); a hook that never ran shows "—" with the title "Not run yet".
+- Package descriptions and the README use the terms "include in the image", "reinstall after flashing" and "hooks
+  save and restore component data".
+
 ## 0.6.1-r8 - 2026-12-14
 
 - Status page: when nothing is newer it reads "You have the latest version (25.12.6)" with the full version.

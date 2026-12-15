@@ -317,11 +317,30 @@ case $job1 in '' | null) fail 'analyze returns a job id' ;; esac
 call job_status "{\"job\":\"$job1\"}"
 is .state running 'job is running'
 is 'has("result")' false 'a running job has no result'
-call check
+call test_build
 is .error.code busy 'a second job while one runs is busy'
 call retry
 is .error.code busy 'retry while a job runs is busy'
+# the light check is read-only: it has its own lock and runs next to the analysis
+call check
+jobc=$(jq -r .job "$out")
+case $jobc in '' | null) fail 'the light check starts while an analysis runs' ;; esac
+call check
+is .error.code busy 'a second light check while one runs is busy'
+call job_status "{\"job\":\"$jobc\"}"
+is .state running 'the light check runs next to the analysis'
+call job_status "{\"job\":\"$job1\"}"
+is .state running 'the analysis keeps running while a check starts'
 touch "$mock/release"
+tries=0
+while :; do
+	call job_status "{\"job\":\"$jobc\"}"
+	[ "$(jq -r .state "$out")" = "done" ] && break
+	tries=$((tries + 1))
+	[ "$tries" -lt 30 ] || fail 'the light check next to the analysis did not finish'
+	sleep 1
+done
+is '.result.versions | length' 3 'the parallel light check has its result'
 tries=0
 while :; do
 	call job_status "{\"job\":\"$job1\"}"
@@ -420,6 +439,29 @@ is .error.code invalid 'analyze rejects a bad refresh'
 call job_status "{\"job\":\"$job1\"}"
 is .error.code invalid 'an old job is forgotten'
 pass 'jobs'
+
+# an analysis cannot take the lock of a check that still runs, and a check does not wait for it
+reset
+touch "$mock/hold"
+call check
+jobd=$(jq -r .job "$out")
+call analyze
+joba=$(jq -r .job "$out")
+case $joba in '' | null) fail 'an analysis starts while a light check runs' ;; esac
+call analyze
+is .error.code busy 'a second analysis while one runs is busy'
+touch "$mock/release"
+tries=0
+while :; do
+	call job_status "{\"job\":\"$joba\"}"
+	[ "$(jq -r .state "$out")" = "done" ] && break
+	tries=$((tries + 1))
+	[ "$tries" -lt 30 ] || fail 'the analysis next to the check did not finish'
+	sleep 1
+done
+call job_status "{\"job\":\"$jobd\"}"
+is .state 'done' 'the light check ended too'
+pass 'light check lock'
 
 # a failing job
 reset

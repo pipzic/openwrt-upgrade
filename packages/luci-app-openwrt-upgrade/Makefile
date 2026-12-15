@@ -6,8 +6,8 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-openwrt-upgrade
 # scripts/build.sh substitutes these two values from versions.env.
-PKG_VERSION:=0.6.1
-PKG_RELEASE:=8
+PKG_VERSION:=0.6.2
+PKG_RELEASE:=9
 
 PKG_LICENSE:=Apache-2.0
 PKG_LICENSE_FILES:=LICENSE
@@ -34,7 +34,7 @@ endef
 
 define Package/$(PKG_NAME)/description
   LuCI web UI for openwrt-upgrade: status and upgrade, the package profile and what is
-  baked into the image, settings and hooks, and the upgrade log.
+  included in the image, settings and hooks, and the upgrade log.
 endef
 
 define Build/Prepare

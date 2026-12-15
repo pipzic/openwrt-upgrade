@@ -2,8 +2,8 @@
 
 A package for OpenWrt 25.12 (`apk`) that upgrades the router by flashing a full image without large
 packages such as Docker inside it. The image is the stock profile of the model plus a few packages the
-owner explicitly chose to bake in. Everything else from the user's profile is installed from the
-repositories after the flash. Every component saves and restores its own state through hooks; extroot,
+owner explicitly chose to include in the image. Everything else from the user's profile is reinstalled from the
+repositories after flashing. Hooks save component data before the upgrade and restore it afterwards; extroot,
 third-party apk feeds and Docker are built in.
 
 **Status:** package layout, hooks, image size check, LuCI app, signed apk feed, CI and installer are done. The
@@ -103,7 +103,7 @@ rm /etc/apk/repositories.d/openwrt-upgrade.list /etc/apk/keys/openwrt-upgrade.pe
 |---|---|
 | `check_on_open` | `1` (default): the Status page looks for a newer firmware when it opens (UI only, the command ignores it) |
 | `autosave` | the daemon updates the profile once a minute and writes files only when something changed |
-| `list image_package` | packages the user chose to bake into the image; official feeds only |
+| `list image_package` | packages the user chose to include in the image; official feeds only |
 | `list disabled_hook` | hooks that are skipped, by name without the `NN-` prefix |
 | `list deleted_hook` | built-in hooks that were deleted (hidden and disabled), by name without the `NN-` prefix |
 | `hook_timeout` | time limit of one hook, in seconds |
@@ -122,7 +122,7 @@ and removed again. Without network the closure of the stock packages is unknown,
 follows the changes of the world file. `/etc/openwrt-upgrade/profile-rule` records that the profile was
 computed by the stock rule; a profile without it is recomputed once.
 
-**Required packages.** Some packages must be in the firmware, not restored after the flash, when they are
+**Required packages.** Some packages must be in the firmware, not reinstalled after flashing, when they are
 installed: drivers, file systems and everything the router needs to boot (an external USB disk, Docker).
 The file `/usr/share/openwrt-upgrade/image-packages` lists them, one name per line, `#` starts a comment:
 
@@ -132,11 +132,11 @@ kmod-macvlan nftables-json                                          # Docker
 ```
 
 (the real file has one name per line and a comment per group). A name whose package is not installed is
-ignored; an installed one is baked into every new image. To add your own, create
+ignored; an installed one is included in every new image. To add your own, create
 `/etc/openwrt-upgrade/image-packages` in the same format: it is merged with the shipped list and is kept
 across the flash. The packages that the `image-packages` hooks print are required in the same way. A required
 package shows a locked, ticked switch on the Packages page with the reason as a tooltip, and
-`openwrt-upgrade image remove` does not make it a restored package. The packages you chose yourself
+`openwrt-upgrade image remove` does not make it a package reinstalled after flashing. The packages you chose yourself
 (`image add`) can be switched off again at any time.
 
 ## Commands
@@ -251,11 +251,11 @@ minus the `rootfs_data` partition, if there is one; otherwise `unknown`.
 
 **Estimate before the build** (`estimate=`, a warning only). There is no image size before the build, so
 the estimate is the current image, minus the package files (`S:` in `/rom/lib/apk/db/installed`) of
-profile packages (and their dependencies) that the new image does not bake in, plus the package file sizes of
-packages (and their dependencies) that are baked in but are not in the current image. Packages of the stock
+profile packages (and their dependencies) that the new image does not include, plus the package file sizes of
+packages (and their dependencies) that are included in the image but are not in the current image. Packages of the stock
 image are never counted. Package files are larger than the squashfs they end up in, so the number is conservative. If
 a size is not known, the estimate is `unknown` and the package is named. When the estimate is above the
-capacity, a warning says which baked packages to move to restore (`openwrt-upgrade image remove <pkg>`).
+capacity, a warning says which packages to move from the image to reinstall after flashing (`openwrt-upgrade image remove <pkg>`).
 
 **Memory check** (before the download): the image is built and kept in RAM, so `MemAvailable` must exceed
 1.5 times the larger of the estimate and the current image, plus 16 MiB (32 MiB when both are unknown).
@@ -278,7 +278,7 @@ release candidates are never offered) and `cache=hit|miss`. The answer is kept i
 the release data cannot be read.
 
 Every `owut` call passes `--repositories-mode disable`: third-party feeds usually have no `index.json`,
-which `owut` would need otherwise, and third-party packages are never baked in (they are restored after
+which `owut` would need otherwise, and third-party packages are never included in the image (they are reinstalled after
 the flash). If the running image was built with an ASU defaults script (`99-asu-defaults`), the first-boot
 script of this package replaces it.
 
@@ -287,7 +287,7 @@ script of this package replaces it.
 `openwrt-upgrade analyze` builds the list the Packages page shows. Rows are tab separated:
 
 ```text
-R  <name>  list|hook:<hook>   (a required package: baked because of an image list or a hook)
+R  <name>  list|hook:<hook>   (a required package: included in the image because of an image list or a hook)
 P  <name>  baked|restore  <size>  yes|no (in profile)  official|third-party  <number of dependencies>  <file size>
 D  <top-level package>  <depth>  <dependency>  <size>
 ```
@@ -301,11 +301,11 @@ for `libelf1`) is not reported as third-party. Only top-level packages are rows:
 profile package depends on (transitively) is shown under it as a `D` row, in a tree. The size of a row is the
 package plus its dependencies (installed size, and file size in the last column); the dependencies that belong
 to the stock image are not counted. A shared dependency appears under every parent but is counted once in
-`total_size` and `restore_size`. A package that is baked on purpose (in the image list) stays a row of its own.
+`total_size` and `restore_size`. A package that is included in the image on purpose (in the image list) stays a row of its own.
 Translation packages (`luci-i18n-*`) are not metapackages: their dependency edges never hide another package, so
 `luci-app-dockerman` and `luci-i18n-dockerman-ru` are both rows, and the tree of a translation lists only packages
 that are no rows themselves.
-Baking a package bakes its dependencies with it, and the dependencies have no switch.
+Including a package in the image includes its dependencies with it, and the dependencies have no switch.
 
 **Stock image.** The stock set is the dependency closure of the default and device packages from `profiles.json`
 of the release (downloaded once per boot and kept in RAM per release). Without network the packages of the running
@@ -325,7 +325,7 @@ Docker network): the entry also expires after one hour, and `openwrt-upgrade ana
 ## LuCI app
 
 Install both packages: `apk add openwrt-upgrade luci-app-openwrt-upgrade` (the second pulls in the first).
-The pages appear under Services, Upgrade: Status, Packages, Hooks, Settings and Log. The texts are in English with a
+The pages appear under Services, Upgrade: Status, Packages, Hooks, Settings and Upgrade log. The texts are in English with a
 Russian translation.
 
 | Page | What it does |
@@ -334,7 +334,7 @@ Russian translation.
 | Packages | the top-level packages of the profile and of the image: source (official or third-party), size with dependencies, in the profile, a switch **Include in image** or reinstall after flashing (off for third-party packages; locked and ticked, with the reason as a tooltip, for required packages), add and remove for the profile, a summary bar of the estimate against the capacity. Rows included in the image use the colour of the positive button of the active theme (read at runtime; a fixed green when it cannot be read). **Show dependencies** (off by default) shows the dependency tree under each row; **Recalculate** recomputes the cached list. Switches, add and remove only change a draft (changed rows are marked with a star); **Save** applies everything in one call and recalculates once, **Reset** drops the draft, and leaving the page with unsaved changes asks for confirmation. This is the only place where the packages for the image are chosen |
 | Hooks | how hooks work (events, exit codes, variables); every hook with its source (built-in, user, built-in modified), an enabled switch that applies at once, its last result, **Edit**, **Delete** and **Reset to default**; **Create hook** opens the editor with a template; deleted built-in hooks are listed in a collapsed section with **Restore** (hooks save and restore component data) |
 | Settings | the UCI options of `/etc/config/openwrt-upgrade` (check for updates when the page opens, autosave, room for the overlay, size check, hook time limit, retry limit, the directories of the external disk) |
-| Log | a read-only journal of the last upgrade and package reinstallation, with warnings highlighted |
+| Upgrade log | a read-only journal of the last upgrade and package reinstallation, with warnings highlighted |
 
 The pages talk to the ubus object `openwrt-upgrade`, served by `/usr/libexec/rpcd/openwrt-upgrade`. It only
 adapts the command: it parses the `key=value` and tab separated output into JSON and maps exit codes to
@@ -411,4 +411,4 @@ for the OpenWrt-only `jsonfilter`), checks the LuCI files (`jq empty` on the JSO
 
 - The flash capacity is known only for UBI and NOR layouts; elsewhere the size check is a warning.
 - The restore never upgrades installed base packages; they change only by flashing.
-- Only official repositories can serve packages baked into the image.
+- Only official repositories can serve packages included in the image.

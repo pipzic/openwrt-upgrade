@@ -10,6 +10,15 @@ msgstr "%s (новая ветка выпусков)"
 msgid "%s is already in the profile."
 msgstr "Пакет %s уже есть в профиле."
 
+msgid "%s B"
+msgstr "%s Б"
+
+msgid "%s GiB"
+msgstr "%s ГиБ"
+
+msgid "%s KiB"
+msgstr "%s КиБ"
+
 msgid "%s MiB"
 msgstr "%s МиБ"
 
@@ -247,8 +256,8 @@ msgstr "Последнее обновление: %s → %s. Завершено."
 msgid "Lines starting with “warning:” appear as warnings in the log."
 msgstr "Строки, начинающиеся с «warning:», отображаются в журнале как предупреждения."
 
-msgid "Log"
-msgstr "Журнал"
+msgid "Not run yet"
+msgstr "Ещё не запускался"
 
 msgid "Main settings"
 msgstr "Основные настройки"
@@ -322,8 +331,8 @@ msgstr "Пересчитать"
 msgid "Recalculate the list now."
 msgstr "Пересчитать список сейчас."
 
-msgid "Refresh"
-msgstr "Обновить"
+msgid "Reload log"
+msgstr "Перечитать журнал"
 
 msgid "Reinstall the current version (%s) instead"
 msgstr "Переустановить текущую версию (%s)"
@@ -502,7 +511,7 @@ msgstr "Выполняется обновление"
 msgid "Use two digits, a hyphen, then a name made of lowercase Latin letters, digits, _ and -. The number sets the run order. Example: 60-mine."
 msgstr "Укажите две цифры, дефис и имя из строчных латинских букв, цифр, _ и -. Число задаёт порядок запуска хуков. Пример: 60-mine."
 
-msgid "User"
+msgid "User-defined"
 msgstr "Пользовательский"
 
 msgid "User hooks are stored in /etc/openwrt-upgrade/hooks.d and kept when the router is flashed."

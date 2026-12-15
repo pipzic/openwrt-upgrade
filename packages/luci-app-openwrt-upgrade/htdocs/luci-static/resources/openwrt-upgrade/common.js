@@ -16,7 +16,19 @@ return baseclass.extend({
 		'.ou-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5em; margin: .75em 0; }',
 		'.ou-actions > * { margin: 0; }',
 		'.ou-table { width: 100%; }',
-		'.ou-table .td, .ou-table .th { overflow-wrap: anywhere; }',
+		// Words are never broken inside; only a word longer than its cell wraps.
+		'.ou-table .td, .ou-table .th { overflow-wrap: break-word; word-break: normal; hyphens: none; }',
+		// Narrow screens: every row becomes a block, each cell labelled by its data-title (as in stock LuCI tables).
+		'@media (max-width: 600px) {',
+		'  .ou-table, .ou-table tbody { display: block; width: 100%; }',
+		'  .ou-table .tr.table-titles { display: none; }',
+		'  .ou-table .tr { display: block; padding: .25em 0; border-bottom: 1px solid rgba(128, 128, 128, .4); }',
+		'  .ou-table .tr.ou-dep { display: none; }',
+		'  .ou-table.ou-deps-on .tr.ou-dep { display: block; }',
+		'  .ou-table .td { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .25em .75em; width: auto !important; box-sizing: border-box; }',
+		'  .ou-table .td:empty { display: none; }',
+		'  .ou-table .td[data-title]:not([data-title=""])::before { content: attr(data-title); font-weight: bold; flex: 0 0 auto; }',
+		'}',
 		'.ou-log { max-height: 30em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }',
 		'.ou-log > div { padding: 0 .25em; }'
 	].join('\n'),
@@ -96,9 +108,18 @@ return baseclass.extend({
 		};
 	},
 
+	// A size in bytes as B, KiB, MiB or GiB (one decimal; bytes are whole numbers).
 	bytes: function (v) {
 		var n = parseInt(v, 10);
-		return isNaN(n) ? _('unknown') : _('%s MiB').format((n / 1048576).toFixed(1));
+		if (isNaN(n) || n < 0)
+			return _('unknown');
+		if (n < 1024)
+			return _('%s B').format(n);
+		if (n < 1048576)
+			return _('%s KiB').format((n / 1024).toFixed(1));
+		if (n < 1073741824)
+			return _('%s MiB').format((n / 1048576).toFixed(1));
+		return _('%s GiB').format((n / 1073741824).toFixed(1));
 	},
 
 	notify: function (text, level) {

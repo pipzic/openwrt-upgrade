@@ -7,8 +7,8 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=openwrt-upgrade
 # scripts/build.sh substitutes these two values from versions.env.
-PKG_VERSION:=0.6.1
-PKG_RELEASE:=8
+PKG_VERSION:=0.6.2
+PKG_RELEASE:=9
 
 PKG_LICENSE:=Apache-2.0
 PKG_LICENSE_FILES:=LICENSE
@@ -19,16 +19,16 @@ include $(INCLUDE_DIR)/package.mk
 define Package/openwrt-upgrade
   SECTION:=utils
   CATEGORY:=Utilities
-  TITLE:=Image-based upgrade with package restore
+  TITLE:=Image-based upgrade with package reinstall
   PKGARCH:=all
   # Runtime only: owut and jsonfilter need no build here, so the SDK must not compile them.
   EXTRA_DEPENDS:=owut (>=0), jsonfilter (>=0)
 endef
 
 define Package/openwrt-upgrade/description
-  Upgrades the router with a stock image plus a few packages chosen to be baked in,
-  then restores the other packages from the repositories. Components save and restore
-  their state through hooks; extroot, third-party feeds and Docker are built in.
+  Upgrades the router with a stock image plus the packages you chose to include in the
+  image, then reinstalls the other packages from the repositories after flashing. Hooks
+  save and restore component data; extroot, third-party feeds and Docker are built in.
 endef
 
 define Package/openwrt-upgrade/conffiles

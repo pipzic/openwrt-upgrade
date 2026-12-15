@@ -31,7 +31,7 @@ return view.extend({
 				E('div', { 'class': 'cbi-section-descr' }, status.warnings ? _('Warnings: %d').format(status.warnings) : _('No warnings.')),
 				E('div', { 'class': 'cbi-section-node' }, box),
 				E('div', { 'class': 'cbi-section-create ou-actions' }, [
-					E('button', { 'class': 'btn cbi-button', 'click': function () { location.reload(); } }, _('Refresh'))
+					E('button', { 'class': 'btn cbi-button', 'click': function () { location.reload(); } }, _('Reload log'))
 				])
 			])
 		]);

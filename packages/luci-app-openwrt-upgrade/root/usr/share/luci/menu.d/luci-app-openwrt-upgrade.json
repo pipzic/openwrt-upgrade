@@ -54,7 +54,7 @@
 		}
 	},
 	"admin/services/openwrt-upgrade/log": {
-		"title": "Log",
+		"title": "Upgrade log",
 		"order": 50,
 		"action": {
 			"type": "view",

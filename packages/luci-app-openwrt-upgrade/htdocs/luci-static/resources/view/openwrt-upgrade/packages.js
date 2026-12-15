@@ -218,7 +218,7 @@ return view.extend({
 				(p.deps || []).forEach(function (d) {
 					rows.push(E('tr', { 'class': 'tr ou-dep' + (baked ? ' ou-baked' : '') }, [
 						E('td', { 'class': 'td', 'colspan': '2', 'style': 'padding-left:' + (1 + d.depth * 1.5) + 'em' }, d.name),
-						E('td', { 'class': 'td' }, common.bytes(d.size)),
+						E('td', { 'class': 'td', 'data-title': _('Size') }, common.bytes(d.size)),
 						E('td', { 'class': 'td', 'colspan': '4' }, '')
 					]));
 				});

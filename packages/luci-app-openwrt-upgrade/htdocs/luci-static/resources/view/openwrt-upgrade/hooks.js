@@ -46,7 +46,7 @@ var NAME_RE = /^[0-9][0-9]-[a-z0-9][a-z0-9_-]*$/;
 
 function sourceText(source) {
 	switch (source) {
-	case 'user':     return _('User');
+	case 'user':     return _('User-defined');
 	case 'override': return _('Modified built-in');
 	default:         return _('Built-in');
 	}
@@ -231,7 +231,7 @@ return view.extend({
 					E('td', { 'class': 'td', 'data-title': _('Name') }, h.name),
 					E('td', { 'class': 'td', 'data-title': _('Source') }, sourceText(h.source)),
 					E('td', { 'class': 'td', 'data-title': _('Enabled') }, toggle),
-					E('td', { 'class': 'td', 'data-title': _('Last result') }, h.last || ''),
+					E('td', { 'class': 'td', 'data-title': _('Last result'), 'title': h.last ? '' : _('Not run yet') }, h.last || '—'),
 					E('td', { 'class': 'td', 'data-title': '' }, E('div', { 'class': 'ou-actions' }, actions))
 				]);
 			});

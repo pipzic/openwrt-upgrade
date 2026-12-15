@@ -78,7 +78,7 @@ return view.extend({
 		var testBtn = E('button', { 'class': 'btn cbi-button cbi-button-action' }, _('Test build'));
 		var upgradeBtn = E('button', { 'class': 'btn cbi-button cbi-button-negative' }, _('Upgrade…'));
 		var reason = E('div', { 'class': 'cbi-value-description' }, '');
-		var steps = E('ol', {});
+		var steps = E('ol', { 'class': 'ou-steps' });
 
 		versionRow.style.display = 'none';
 
@@ -243,7 +243,7 @@ return view.extend({
 		function doUpgrade() {
 			var reinstall = E('input', { 'type': 'checkbox' });
 			var intro = E('p', {});
-			var list = E('ol', {});
+			var list = E('ol', { 'class': 'ou-steps' });
 			var canNewer = !!(found && found.versions.length);
 
 			function target() {
@@ -358,7 +358,7 @@ return view.extend({
 			rows.push(row(_('Last upgrade'), lastLine));
 
 		return E('div', { 'class': 'cbi-map' }, [
-			E('style', {}, common.CSS),
+			E('style', {}, common.CSS + '\n.ou-steps { list-style: decimal outside; padding-left: 2em; margin: .5em 0; }\n.ou-steps > li { display: list-item; list-style: decimal outside; margin: .25em 0; }'),
 			E('h2', {}, _('Firmware upgrade')),
 			banner || '',
 			E('div', { 'class': 'cbi-section' }, [
