@@ -7,8 +7,8 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=openwrt-upgrade
 # scripts/build.sh substitutes these two values from versions.env.
-PKG_VERSION:=0.6.2
-PKG_RELEASE:=9
+PKG_VERSION:=0.6.3
+PKG_RELEASE:=10
 
 PKG_LICENSE:=Apache-2.0
 PKG_LICENSE_FILES:=LICENSE

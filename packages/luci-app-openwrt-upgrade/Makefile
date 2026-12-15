@@ -6,8 +6,8 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-openwrt-upgrade
 # scripts/build.sh substitutes these two values from versions.env.
-PKG_VERSION:=0.6.2
-PKG_RELEASE:=9
+PKG_VERSION:=0.6.3
+PKG_RELEASE:=10
 
 PKG_LICENSE:=Apache-2.0
 PKG_LICENSE_FILES:=LICENSE
@@ -63,7 +63,8 @@ define Package/$(PKG_NAME)/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
 rm -rf /tmp/luci-modulecache /tmp/luci-indexcache*
-/etc/init.d/rpcd reload
+# HUP reloads plugins and ACLs and keeps LuCI sessions; "rpcd reload" restarts rpcd and logs everyone out.
+for pid in $$(pidof rpcd); do kill -HUP "$$pid"; done
 exit 0
 endef
 

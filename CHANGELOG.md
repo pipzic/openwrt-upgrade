@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.3-r10 - 2026-12-15
+
+- Status and Packages pages: opening a page while the package analysis is already running no longer shows "Another
+  operation is still running". The page joins the running analysis and shows its result.
+- Upgrading the LuCI app no longer logs you out of LuCI: the web service reloads its plugins in place instead of
+  restarting.
+
 ## 0.6.2-r9 - 2026-12-15
 
 - Status page: the automatic update check no longer fails with "Another operation is still running" while the

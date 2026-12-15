@@ -321,6 +321,11 @@ call test_build
 is .error.code busy 'a second job while one runs is busy'
 call retry
 is .error.code busy 'retry while a job runs is busy'
+# a second analysis (no refresh) joins the running one; a refresh stays busy
+call analyze
+is .job "$job1" 'a second analysis joins the running one'
+call analyze '{"refresh":true}'
+is .error.code busy 'an analysis with refresh while one runs is busy'
 # the light check is read-only: it has its own lock and runs next to the analysis
 call check
 jobc=$(jq -r .job "$out")
@@ -449,7 +454,7 @@ call analyze
 joba=$(jq -r .job "$out")
 case $joba in '' | null) fail 'an analysis starts while a light check runs' ;; esac
 call analyze
-is .error.code busy 'a second analysis while one runs is busy'
+is .job "$joba" 'a second analysis joins the running one next to a check'
 touch "$mock/release"
 tries=0
 while :; do

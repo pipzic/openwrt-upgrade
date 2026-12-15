@@ -112,8 +112,23 @@ job_running() {
 	[ -n "$pid" ] && kill -0 "$pid" 2> /dev/null
 }
 
+# running_analysis <lock name>: prints the id of the running analyze job that holds the lock, if any.
+running_analysis() {
+	local d
+	for d in "$RUN"/[0-9]*-[0-9]*; do
+		[ -d "$d" ] || continue
+		[ "$(cat "$d/lock" 2> /dev/null || printf lock)" = "$1" ] || continue
+		[ "$(cat "$d/kind" 2> /dev/null || :)" = analyze ] || continue
+		[ -s "$d/exit" ] && continue
+		basename "$d"
+		return 0
+	done
+	return 1
+}
+
 # job_start <lock name> <command arguments>: takes the lock, starts the command in the background
-# and answers with the job id. A lock without a pid counts as busy. The lock is "lock" for every
+# and answers with the job id. A lock without a pid counts as busy, except that with JOB_REUSE=analyze
+# a running analyze job is answered with its own id instead (the caller wants the same result). The lock is "lock" for every
 # job except the light check, which uses "lock-check" (see method_check).
 #!NOTE: a crash between mkdir and the pid write leaves a lock without a pid; it counts as busy
 # until the next boot, because /var/run is in RAM.
@@ -124,6 +139,12 @@ job_start() {
 	mkdir -p "$RUN" || { emit_error failed 'cannot create the job directory'; return 1; }
 	chmod 0700 "$RUN"
 	if ! mkdir "$RUN/$lk" 2> /dev/null; then
+		if [ "${JOB_REUSE:-}" = analyze ] && job_running "$lk"; then
+			old=$(running_analysis "$lk") && {
+				printf '{"job":"%s"}\n' "$old"
+				return 0
+			}
+		fi
 		if [ -z "$(cat "$RUN/$lk/pid" 2> /dev/null || :)" ] || job_running "$lk"; then
 			emit_error busy 'another operation is running'
 			return 1
@@ -141,6 +162,7 @@ job_start() {
 	dir=$RUN/$id
 	mkdir -p "$dir" || { rm -rf "${RUN:?}/$lk"; emit_error failed 'cannot create the job directory'; return 1; }
 	printf '%s\n' "$lk" > "$dir/lock"
+	printf '%s\n' "$1" > "$dir/kind"
 	(
 		rc=0
 		"$CLI" "$@" > "$dir/log" 2>&1 || rc=$?
@@ -293,12 +315,13 @@ method_log() {
 
 # ---------- jobs ----------
 
+# analyze: a request without refresh joins a running analysis instead of answering busy.
 method_analyze() {
 	local args refresh
 	args=$(cat)
 	refresh=$(arg refresh "$args")
 	case $refresh in
-		'' | false | 0) job_start lock analyze || : ;;
+		'' | false | 0) JOB_REUSE=analyze job_start lock analyze || : ;;
 		true | 1) job_start lock analyze --refresh || : ;;
 		*) emit_error invalid 'refresh must be true or false' ;;
 	esac

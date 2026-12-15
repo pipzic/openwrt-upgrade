@@ -25,6 +25,9 @@ if command -v dash > /dev/null 2>&1; then
 	TEST_SH=dash dash "$project/tests/rpcd.sh" || status=1
 fi
 
+printf '== postinst\n'
+sh "$project/tests/postinst.sh" || status=1
+
 printf '== LuCI app\n'
 luci="$project/packages/luci-app-openwrt-upgrade"
 if command -v jq > /dev/null 2>&1; then
