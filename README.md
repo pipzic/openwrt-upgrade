@@ -342,7 +342,7 @@ error codes (2 `invalid`, 75 `busy`, 3 `too_big`, 4 `phase`, anything else `fail
 `packages`, `hooks`, `hook_get`, `log`, `job_status`, `analyze` (`refresh`: true recomputes), `check` (`refresh`: true asks again), `test_build` (`version`, optional), `package_add`, `package_remove`,
 `image_set`, `packages_apply` (all changes of the Packages page in one call: lists `remove`, `add`, `image_remove` and `image_add`; every name is checked before anything runs, the first failure stops the call), `hook_save`, `hook_delete`, `hook_restore`, `hook_enable`, `upgrade`, `retry`, `resume`. The result of `analyze` also carries `required` (package to reason). `analyze`, `check`, `test_build`, `upgrade` and `retry` run in the background (`check` too, because `owut dump` asks the network and a cold cache can be slow; a cached answer is ready at the first poll; LuCI gives up after
 about 20 seconds); they answer with a job id, and `job_status` reports `running` or `done` with the exit code,
-the parsed result and the log tail. One job runs at a time; its files live in `/var/run/openwrt-upgrade-job`
+the parsed result and the log tail. One job runs at a time, except `check`: it is read-only, has a lock of its own and runs next to an analysis or a build (a second `analyze` or `check` while one runs answers with the id of the running job); its files live in `/var/run/openwrt-upgrade-job`
 (RAM). An upgrade ends with a reboot, so its job disappears and the page waits for the router to return.
 
 The ACL `luci-app-openwrt-upgrade` grants read access to `status`, `packages`, `hooks`, `hook_get`, `log`,
