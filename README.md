@@ -29,7 +29,7 @@ packages/luci-app-openwrt-upgrade/  LuCI app (PKGARCH:=all), see "LuCI app"
   po/ru/openwrt-upgrade.po                   Russian translation
 scripts/check.sh                     tests (sh and dash), LuCI file checks and shellcheck
 scripts/build.sh, sign-feed.sh       SDK build and apk index signing (build host, bash)
-scripts/test.sh, test-in-rootfs.sh   container tests of the signed feed
+scripts/test.sh, test-in-rootfs.sh   container tests of the signed feed, unit tests under BusyBox
 scripts/install-local.sh             copies the layout into a root (used by the tests)
 tests/run.sh, tests/rpcd.sh          tests of the command and of the rpcd plugin, on mocks
 install.sh                           feed installer for routers
@@ -376,7 +376,8 @@ docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" --env HOME=/tm
 packages and checks that the official repositories satisfy their dependencies. Signing needs the private key
 and happens in CI only (`scripts/sign-feed.sh`, secret `APK_SIGNING_KEY` in the `github-pages` environment). CI
 (`.github/workflows/build.yml`) runs `scripts/check.sh`, builds, signs, installs the signed feed into a fresh
-official rootfs container (install, wrong key, tampered package) and only then publishes to GitHub Pages.
+official rootfs container (install, wrong key, tampered package), runs the unit tests there again under the
+release's BusyBox, and only then publishes to GitHub Pages.
 
 ## Security
 
