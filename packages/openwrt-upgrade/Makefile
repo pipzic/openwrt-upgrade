@@ -86,8 +86,9 @@ define Package/openwrt-upgrade/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
 # A package of another release is left inactive (apk 3 installs it anyway, see the preinst note).
+# The generated post-install enables the init script before this code runs, so it is disabled here.
 have=$$(. /etc/openwrt_release 2>/dev/null; echo "$$DISTRIB_RELEASE")
-[ "$$have" = "$(OU_RELEASE)" ] || exit 0
+[ "$$have" = "$(OU_RELEASE)" ] || { /etc/init.d/openwrt-upgrade disable 2>/dev/null; exit 0; }
 # Enable on the first install only; an upgrade keeps a service the user has disabled.
 [ -e /etc/rc.d/S98openwrt-upgrade ] || [ -e /etc/openwrt-upgrade/phase ] || /etc/init.d/openwrt-upgrade enable
 if [ -d /var/run/openwrt-upgrade.lock ]; then
