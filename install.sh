@@ -72,3 +72,12 @@ if [ "$#" -eq 0 ]; then
 	if apk info -e luci-base >/dev/null 2>&1; then set -- "$@" luci-app-openwrt-upgrade; fi
 fi
 apk add "$@"
+# A rerun (e.g. after the feed moved) also brings installed packages to the feed's version: apk add
+# leaves an installed package as it is. apk upgrade with names touches only those packages, never
+# the base packages around them.
+installed=
+for pkg in "$@"; do
+	if apk info -e "$pkg" >/dev/null 2>&1; then installed="$installed $pkg"; fi
+done
+# shellcheck disable=SC2086  # package names never contain spaces
+[ -z "$installed" ] || apk upgrade $installed

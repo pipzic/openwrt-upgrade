@@ -6,8 +6,8 @@
   on any other, `apk add` ends with an error and a one-line message that names both releases. Every release has its
   own feed:
   `https://pipzic.github.io/openwrt-upgrade/<release>/packages.adb`. The old feed `.../25.12/` is gone: **run
-  `install.sh` again** on every router to switch to the feed of its release (the package list and your settings are
-  kept). `openwrt-upgrade status` shows the release the package was built for (`built_for`).
+  `install.sh` again** on every router to switch to the feed of its release and upgrade the installed packages (the
+  package list and your settings are kept). `openwrt-upgrade status` shows the release the package was built for (`built_for`).
 - Before an upgrade, `check`, `test-build` and `upgrade` look whether the third-party feeds already have packages for
   the target release. A missing feed is a warning. If the feed of this project is missing, `upgrade` refuses, because
   the restore would lose the newer packages of this tool; try again when the new release is in the feed.
