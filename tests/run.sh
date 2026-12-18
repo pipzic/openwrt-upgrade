@@ -88,6 +88,7 @@ case ${1-} in
 		esac
 		;;
 	add)
+		if [ "$2" = --force-reinstall ]; then shift; printf '%s\n' "$@" >> "$d/apk.reinstalled"; exit 0; fi
 		if [ "$2" = --simulate ]; then
 			echo "(1/1) Installing $3 (1.0-r1)"
 			if grep -qx -- "$3" "$d/apk.upgrading" 2> /dev/null; then echo '(2/2) Upgrading libbase (1.0-r1 -> 1.1-r1)'; fi
@@ -108,6 +109,15 @@ cat > "$bin/jsonfilter" <<'EOF'
 #!/bin/sh
 [ "$3" = -e ] || exit 2
 expr=$(printf '%s' "${4#@}" | sed 's/\[\*\]/[]/g')
+# The filter that picks a profile by its supported_devices.
+case $expr in
+	'['*) expr=".$expr" ;;
+	'.profiles[@.supported_devices[]="'*'"].image_prefix')
+		want=${expr#'.profiles[@.supported_devices[]="'}
+		want=${want%'"].image_prefix'}
+		expr=".profiles[] | select(.supported_devices[]? == \"$want\") | .image_prefix"
+		;;
+esac
 case $1 in
 	-s) printf '%s\n' "$2" | jq -er "$expr" ;;
 	-i) jq -er "$expr" "$2" ;;
@@ -135,14 +145,34 @@ while [ $# -gt 0 ]; do
 	shift
 done
 printf '%s\n' "$url" >> "$d/wget.log"
+# URLs listed in wget.ok answer with an empty file (a feed index that exists).
+if grep -qxF -- "$url" "$d/wget.ok" 2> /dev/null; then : > "$out"; exit 0; fi
 [ -f "$d/wget.body" ] || exit 1
 cp "$d/wget.body" "$out"
 EOF
 
+# owut mock: with the file mock/owut.old it behaves like the owut of OpenWrt 25.12.0 to 25.12.5,
+# whose usage text has no --repositories-mode and which rejects the option.
 cat > "$bin/owut" <<'EOF'
 #!/bin/sh
 d=$MOCK_DIR
+if [ "${1-}" = --help ]; then
+	if [ -f "$d/owut.old" ]; then
+		echo 'Usage: owut COMMAND [-V VERSION_TO] [-R REV_CODE] [-v] [-q] [-k] [--force]'
+	else
+		echo 'Usage: owut COMMAND [--repositories-mode MODE] [-V VERSION_TO] [-v]'
+	fi
+	exit 0
+fi
 printf '%s\n' "$*" >> "$d/owut.log"
+if [ -f "$d/owut.old" ]; then
+	for arg in "$@"; do
+		if [ "$arg" = --repositories-mode ]; then
+			echo "ERROR: '--repositories-mode' is not a valid command or option" >&2
+			exit 1
+		fi
+	done
+fi
 case $1 in
 	download)
 		while [ $# -gt 0 ]; do
@@ -159,7 +189,11 @@ case $1 in
 			shift
 		done
 		;;
-	dump) cat "$d/owut.dump" 2> /dev/null; exit "$(cat "$d/owut.dump-rc" 2> /dev/null || echo 0)" ;;
+	dump)
+		cat "$d/owut.dump" 2> /dev/null
+		cat "$d/owut.dump-err" >&2 2> /dev/null || :
+		exit "$(cat "$d/owut.dump-rc" 2> /dev/null || echo 0)"
+		;;
 	install) exit "$(cat "$d/owut.install-rc" 2> /dev/null || echo 0)" ;;
 esac
 exit 0
@@ -213,6 +247,7 @@ EOF
 
 cat > "$bin/logger" <<'EOF'
 #!/bin/sh
+printf '%s\n' "$*" >> "$MOCK_DIR/logger.log"
 exit 0
 EOF
 
@@ -308,7 +343,7 @@ printf 'block-mount\n' > "$iroot/etc/apk/world"
 printf 'htop\n' > "$iroot/etc/openwrt-upgrade/packages"
 OU_ROOT="$iroot" sh "$project/scripts/install-local.sh" > "$out" 2>&1 || fail "install-local.sh: $(cat "$out")"
 for f in usr/sbin/openwrt-upgrade etc/init.d/openwrt-upgrade usr/libexec/openwrt-upgrade/detect usr/libexec/openwrt-upgrade/extroot-stage \
-	usr/libexec/openwrt-upgrade/firstboot usr/share/openwrt-upgrade/hooks.d/10-extroot usr/share/openwrt-upgrade/hooks.d/20-feeds \
+	usr/libexec/openwrt-upgrade/firstboot usr/libexec/openwrt-upgrade/profile-key usr/libexec/openwrt-upgrade/rewrite-release usr/share/openwrt-upgrade/hooks.d/10-extroot usr/share/openwrt-upgrade/hooks.d/20-feeds \
 	usr/share/openwrt-upgrade/hooks.d/50-docker lib/upgrade/keep.d/openwrt-upgrade etc/config/openwrt-upgrade; do
 	[ -f "$iroot/$f" ] || fail "install: $f is missing"
 done
@@ -336,6 +371,12 @@ for mk in "$project"/packages/*/Makefile; do
 	has "$mk" "PKG_VERSION:=$PACKAGE_VERSION" "Makefile version matches versions.env: ${mk##*/packages/}"
 	has "$mk" "PKG_RELEASE:=$PACKAGE_RELEASE" "Makefile release matches versions.env: ${mk##*/packages/}"
 done
+case " $RELEASES " in *" $SDK_RELEASE "*) ;; *) fail 'SDK_RELEASE is not one of RELEASES' ;; esac
+for release in $RELEASES; do
+	case $release in 25.12.[0-9] | 25.12.[0-9][0-9]) ;; *) fail "RELEASES has a strange release: $release" ;; esac
+	has "$project/README.md" "$release" "README lists the supported release $release"
+done
+has "$project/install.sh" 'REPO="$FEED/$DISTRIB_RELEASE/packages.adb"' 'install.sh uses the feed of the exact release'
 pass 'feed installer and versions'
 
 # ---------- profile: init, save, add, remove ----------
@@ -1024,6 +1065,29 @@ last_add=$(grep '^apk add [a-z-]*$' "$MOCK_DIR/apk.calls" | tail -n 1)
 eq "$last_add" 'apk add openwrt-upgrade' 'own package is installed last'
 eq "$(cat "$(cfg result)")" ok 'clean restore result'
 
+# the tool of another release stays installed after an extroot flash: it is reinstalled
+restore_setup
+printf 'openwrt-upgrade\nluci-app-openwrt-upgrade\n' >> "$MOCK_DIR/apk.installed"
+printf '25.12.5\n' > "$root/usr/share/openwrt-upgrade/release"
+printf "DISTRIB_RELEASE='25.12.6'\n" > "$root/etc/openwrt_release"
+ou restore
+want_rc 0 'restore with a tool of another release'
+has_line "$MOCK_DIR/apk.reinstalled" openwrt-upgrade 'the core of another release is reinstalled'
+has_line "$MOCK_DIR/apk.reinstalled" luci-app-openwrt-upgrade 'the LuCI app of another release is reinstalled'
+restore_setup
+printf 'openwrt-upgrade\n' >> "$MOCK_DIR/apk.installed"
+printf '25.12.5\n' > "$root/usr/share/openwrt-upgrade/release"
+ou restore
+[ ! -e "$MOCK_DIR/apk.reinstalled" ] || fail 'a tool of the same release is not reinstalled'
+# runtime guard
+new_root
+printf '25.12.4\n' > "$root/usr/share/openwrt-upgrade/release"
+ou check
+want_rc 1 'check refuses on a release the package was not built for'
+has "$err" 'built for OpenWrt 25.12.4, but this router runs OpenWrt 25.12.5' 'the guard names both releases'
+ou status
+want_rc 0 'status works on another release'
+
 restore_setup
 printf 'ERROR: https://downloads.example.org/releases/25.12.6/packages/aarch64_generic/base/packages.adb: UNTRUSTED signature\nOK: 100 distinct packages available\n' > "$MOCK_DIR/apk.update-out"
 ou restore
@@ -1117,6 +1181,13 @@ eq "$(cat "$root/etc/apk/repositories.d/distfeeds.list")" "$distfeeds_before" 'd
 env OU_STATE_DIR="$state_feeds" OU_TO_RELEASE=25.12.6 sh "$hook_feeds" pre-restore || fail 'feeds pre-restore same series'
 has_line "$restored" 'https://feeds.example.org/releases/25.12.6/packages/aarch64_generic/packages.adb' 'patch release is rewritten'
 has_line "$restored" 'https://feeds.example.org/25.12/stable/25.12.50/x/packages.adb' 'same series is left alone'
+# the feed of this project: the URL has the full release as a segment
+rm -rf "$state_feeds"
+mkdir -p "$state_feeds/repositories.d"
+printf 'https://pipzic.example.org/openwrt-upgrade/25.12.5/packages.adb\n' > "$state_feeds/repositories.d/openwrt-upgrade.list"
+printf '25.12.5\n' > "$state_feeds/release"
+env OU_STATE_DIR="$state_feeds" OU_TO_RELEASE=25.12.6 sh "$hook_feeds" pre-restore || fail 'feeds pre-restore of the own feed'
+has_line "$root/etc/apk/repositories.d/openwrt-upgrade.list" 'https://pipzic.example.org/openwrt-upgrade/25.12.6/packages.adb' 'the feed of this project moves to the target release'
 pass 'feeds hook'
 
 # ---------- extroot hook ----------
@@ -1542,7 +1613,7 @@ ou test-build 25.12.6
 want_rc 4 'test-build during an upgrade'
 printf 'idle\n' > "$(cfg phase)"
 rm -rf "$root/var/run/openwrt-upgrade/cache"
-core_run default_version > "$out"
+core_run eval 'default_version; printf "%s\n" "$DEFAULT_VERSION"' > "$out"
 eq "$(cat "$out")" 25.12.6 'default_version'
 # every owut call disables the repositories
 if grep -vF -- '--repositories-mode disable' "$MOCK_DIR/owut.log" > "$out"; then fail "owut call without --repositories-mode disable: $(cat "$out")"; fi
@@ -1681,7 +1752,184 @@ rm -f "$root/tmp/sysinfo/board_name"
 printf '{"board_name":"example,other"}\n' > "$MOCK_DIR/ubus.board"
 ou status
 has_line "$out" 'board=example,other' 'status: board from ubus'
+has_line "$out" 'built_for=' 'status: no release file, no release'
+printf '25.12.5\n' > "$root/usr/share/openwrt-upgrade/release"
+ou status
+has_line "$out" 'built_for=25.12.5' 'status: the release the package was built for'
 pass 'light check'
+
+# ---------- owut without --repositories-mode (OpenWrt 25.12.0 to 25.12.5) ----------
+
+# The owut of those releases rejects the option; the tool passes it only when the usage text lists it.
+size_setup
+: > "$MOCK_DIR/owut.old"
+cat > "$MOCK_DIR/owut.dump" <<'JSON'
+{"release": {"branch": "25.12", "branches": {"25.12": {"latest": "25.12.6", "versions": ["25.12.5", "25.12.6"]}}}}
+JSON
+ou check
+want_rc 0 'check with the old owut'
+has_line "$out" 'latest_in_branch=25.12.6' 'old owut: the light check works'
+ou upgrade 25.12.6
+want_rc 0 'upgrade with the old owut'
+hasnt "$MOCK_DIR/owut.log" '--repositories-mode' 'old owut: the option is not passed'
+has "$MOCK_DIR/owut.log" 'check --clean-slate' 'old owut: check is run'
+has "$MOCK_DIR/owut.log" 'download --version-to 25.12.6' 'old owut: download is run'
+has "$MOCK_DIR/owut.log" 'install --image' 'old owut: install is run'
+has "$out" 'The router now flashes and reboots (twice when extroot is used)' 'upgrade says what happens next'
+size_setup
+cat > "$MOCK_DIR/owut.dump" <<'JSON'
+{"release": {"branch": "25.12", "branches": {"25.12": {"latest": "25.12.6", "versions": ["25.12.5", "25.12.6"]}}}}
+JSON
+ou check
+want_rc 0 'check with the new owut'
+has "$MOCK_DIR/owut.log" 'dump --repositories-mode disable' 'new owut: the option is passed'
+# the reason owut gives is part of the error
+size_setup
+: > "$MOCK_DIR/owut.old"
+printf '1\n' > "$MOCK_DIR/owut.dump-rc"
+printf 'ERROR: ubus: Unable to connect to ubus socket\nsecond line\n' > "$MOCK_DIR/owut.dump-err"
+ou check
+want_rc 1 'owut dump fails'
+has "$err" 'cannot read the release data: ERROR: ubus: Unable to connect to ubus socket; second line' 'check shows what owut said'
+ou test-build
+want_rc 1 'test-build without a version, owut dump fails'
+has "$err" 'cannot find the latest release of the current branch: ERROR: ubus: Unable to connect' 'test-build shows what owut said'
+pass 'owut options'
+
+# ---------- feeds of the target release ----------
+
+feeds_setup() {
+	size_setup
+	cat > "$MOCK_DIR/owut.dump" <<'JSON'
+{"release": {"branch": "25.12", "branches": {"25.12": {"latest": "25.12.6", "versions": ["25.12.5", "25.12.6"]}}}}
+JSON
+	printf 'https://pipzic.example.org/openwrt-upgrade/25.12.5/packages.adb\n' > "$root/etc/apk/repositories.d/openwrt-upgrade.list"
+	printf '# other feed\n@tag https://feeds.example.org/25.12.5/packages.adb\n\n' > "$root/etc/apk/repositories.d/other.list"
+	printf 'https://pipzic.example.org/openwrt-upgrade/25.12.6/packages.adb\nhttps://feeds.example.org/25.12.6/packages.adb\n' > "$MOCK_DIR/wget.ok"
+}
+
+feeds_setup
+ou check
+want_rc 0 'check with ready feeds'
+has_line "$out" 'feeds_missing=' 'check: every feed has the new release'
+has "$MOCK_DIR/wget.log" 'https://pipzic.example.org/openwrt-upgrade/25.12.6/packages.adb' 'the own feed index of the target release is fetched'
+has "$MOCK_DIR/wget.log" 'https://feeds.example.org/25.12.6/packages.adb' 'the @tag of a repository line is ignored'
+feeds_setup
+printf 'https://pipzic.example.org/openwrt-upgrade/25.12.6/packages.adb\n' > "$MOCK_DIR/wget.ok"
+ou check
+has_line "$out" 'feeds_missing=25.12.6:other.list' 'check names the feed that has no index yet'
+ou test-build 25.12.6
+want_rc 0 'test-build with a feed missing'
+has "$err" 'the feed in other.list has no packages for OpenWrt 25.12.6' 'test-build warns about another feed'
+has_line "$out" 'feeds_missing=other.list' 'test-build reports the missing feed'
+ou upgrade 25.12.6
+want_rc 0 'upgrade with another feed missing'
+has "$(cfg warnings)" 'the feed in other.list has no packages for OpenWrt 25.12.6' 'upgrade keeps a warning about another feed'
+eq "$(cat "$(cfg phase)")" prepared 'a missing third-party feed does not stop the upgrade'
+# the own feed missing: refused before anything is built
+feeds_setup
+printf 'https://feeds.example.org/25.12.6/packages.adb\n' > "$MOCK_DIR/wget.ok"
+ou upgrade 25.12.6
+want_rc 1 'upgrade refused without the own feed'
+has "$err" 'the openwrt-upgrade feed (openwrt-upgrade.list) has no packages for OpenWrt 25.12.6 yet' 'refusal names the feed and the release'
+eq "$(cat "$(cfg phase)")" idle 'the refusal leaves the phase idle'
+hasnt "$MOCK_DIR/owut.log" download 'nothing is downloaded when the own feed is missing'
+ou test-build 25.12.6
+want_rc 0 'test-build only warns about the own feed'
+has "$err" 'the openwrt-upgrade feed (openwrt-upgrade.list) has no packages' 'test-build warns about the own feed'
+# the same version needs no look at the feeds
+feeds_setup
+: > "$MOCK_DIR/wget.ok"
+ou upgrade 25.12.5
+want_rc 0 'a reflash of the same version does not check the feeds'
+# a URL without the release is not checked
+feeds_setup
+printf 'https://feeds.example.org/stable/packages.adb\n' > "$root/etc/apk/repositories.d/other.list"
+: > "$MOCK_DIR/wget.ok"
+printf 'https://pipzic.example.org/openwrt-upgrade/25.12.6/packages.adb\n' > "$MOCK_DIR/wget.ok"
+ou upgrade 25.12.6
+want_rc 0 'a feed URL without a release is not checked'
+pass 'feeds of the target release'
+
+# ---------- the firmware profile of the board ----------
+
+# profile_json_setup: the profiles.json of an x86 target (one profile, no supported_devices) and a router target.
+printf '{"default_packages":["base-files","libc"],"profiles":{"generic":{"device_packages":["kmod-e1000"],"image_prefix":"openwrt-25.12.5-x86-64-generic","supported_devices":[]}}}\n' > "$test_dir/profiles-x86.json"
+printf '{"default_packages":["base-files"],"profiles":{"acme_one":{"device_packages":["a"],"image_prefix":"openwrt-25.12.5-ath79-generic-acme_one","supported_devices":["acme,one"]},"acme_two":{"device_packages":["b"],"image_prefix":"openwrt-25.12.5-ath79-generic-acme_two","supported_devices":["acme,two","acme,two-v2"]}}}\n' > "$test_dir/profiles-multi.json"
+pk() { sh "$files/usr/libexec/openwrt-upgrade/profile-key" "$@"; }
+eq "$(pk "$test_dir/profiles-multi.json" acme,one 25.12.5 ath79/generic)" acme_one 'profile key: the board name with , as _'
+eq "$(pk "$test_dir/profiles-multi.json" acme,two-v2 25.12.5 ath79/generic)" acme_two 'profile key: found through supported_devices'
+eq "$(pk "$test_dir/profiles-x86.json" qemu-standard-pc-q35 25.12.5 x86/64)" generic 'profile key: the single profile of a target (x86)'
+eq "$(pk "$test_dir/profiles-x86.json" generic 25.12.5 x86/64)" generic 'profile key: the board named like the profile'
+rc=0
+pk "$test_dir/profiles-multi.json" unknown,board 25.12.5 ath79/generic > "$out" 2> "$err" || rc=$?
+eq "$rc" 1 'profile key: no match fails'
+has "$err" 'no firmware profile of the release matches the board unknown,board' 'profile key: the failure says why'
+rc=0
+pk "$test_dir/profiles-multi.json" '' 25.12.5 ath79/generic > "$out" 2> "$err" || rc=$?
+eq "$rc" 1 'profile key: no board name fails'
+has "$err" 'the board name of the router is unknown' 'profile key: an unknown board is said'
+rc=0
+pk "$test_dir/profiles-multi.json" 'a;b' 25.12.5 ath79/generic > "$out" 2> "$err" || rc=$?
+eq "$rc" 1 'profile key: unexpected characters are refused'
+
+# The stock set of an x86 board comes from the profile "generic".
+graph_setup
+printf '{"release":{"version":"25.12.5","target":"x86/64"},"board_name":"qemu-standard-pc-q35"}\n' > "$MOCK_DIR/ubus.board"
+cp "$test_dir/profiles-x86.json" "$MOCK_DIR/wget.body"
+ou analyze
+want_rc 0 'analyze on x86'
+has_line "$out" 'stock_source=defaults' 'x86: the stock set comes from the profile generic'
+ou status
+has_line "$out" 'profile_error=' 'status: no profile problem'
+# failures are said: status and the system log
+rm -f "$MOCK_DIR/wget.body"
+rm -rf "$root/var/run/openwrt-upgrade"
+ou analyze
+has_line "$out" 'stock_source=image' 'no network: the running image is the stock set'
+ou status
+has "$out" 'profile_error=cannot download the firmware profile https://downloads.openwrt.org/releases/25.12.5/targets/x86/64/profiles.json' 'status: a download failure is said'
+rm -f "$MOCK_DIR/ubus.board"
+rm -rf "$root/var/run/openwrt-upgrade"
+ou analyze
+ou status
+has "$out" 'profile_error=cannot read the board data' 'status: a missing ubus answer is said'
+printf '{"release":{"version":"25.12.5","target":"ath79/generic"},"board_name":"acme,none"}\n' > "$MOCK_DIR/ubus.board"
+cp "$test_dir/profiles-multi.json" "$MOCK_DIR/wget.body"
+rm -rf "$root/var/run/openwrt-upgrade"
+ou analyze
+ou status
+has "$out" 'profile_error=no firmware profile of the release matches the board acme,none' 'status: an unknown board is said'
+
+# detect: every failure prints a message
+new_root
+rc=0
+sh "$files/usr/libexec/openwrt-upgrade/detect" > "$out" 2> "$err" || rc=$?
+eq "$rc" 1 'detect without ubus data fails'
+has "$err" 'cannot read the board data' 'detect says why without ubus data'
+printf '{"release":{"version":"25.12.5","target":"x86/64"},"board_name":"qemu-standard-pc-q35"}\n' > "$MOCK_DIR/ubus.board"
+rc=0
+sh "$files/usr/libexec/openwrt-upgrade/detect" > "$out" 2> "$err" || rc=$?
+eq "$rc" 1 'detect without network fails'
+has "$err" 'cannot download the firmware profile' 'detect says why without network'
+cp "$test_dir/profiles-multi.json" "$MOCK_DIR/wget.body"
+rc=0
+sh "$files/usr/libexec/openwrt-upgrade/detect" > "$out" 2> "$err" || rc=$?
+eq "$rc" 1 'detect with an unknown board fails'
+has "$err" 'no firmware profile of the release matches the board' 'detect says why for an unknown board'
+# a successful detect on x86: the stock closure is left out of the world file
+printf '{"default_packages":["base-files","libc","-dnsmasq"],"profiles":{"generic":{"device_packages":["kmod-e1000"],"image_prefix":"openwrt-25.12.5-x86-64-generic","supported_devices":[]}}}\n' > "$MOCK_DIR/wget.body"
+printf '[{"name":"base-files"},{"name":"libc"},{"name":"kmod-e1000"}]\n' > "$MOCK_DIR/apk.query.--recursive"
+printf 'base-files\nkernel=6.12.1-r1\nlibc=1.2-r1\nluci\nhtop\n' > "$root/etc/apk/world"
+sh "$files/usr/libexec/openwrt-upgrade/detect" > "$out" 2> "$err" || fail "detect on x86: $(cat "$err")"
+eq "$(cat "$out")" "$(printf 'htop\nluci')" 'detect on x86 lists what is installed on top of the stock firmware'
+cp "$test_dir/profiles-multi.json" "$MOCK_DIR/wget.body"
+# init shows the reason and the daemon tells the system log
+rc=0
+sh "$core" init > "$out" 2> "$err" || rc=$?
+eq "$rc" 1 'init fails when detect fails'
+has "$err" 'firmware profile could not be detected: no firmware profile of the release matches the board' 'init shows the reason of detect'
+pass 'firmware profile of the board'
 
 # ---------- first boot ----------
 
@@ -1798,6 +2046,16 @@ uci_db openwrt-upgrade.main.autosave 0
 printf 'block-mount\nother-package\n' > "$root/etc/apk/world"
 daemon
 no_line "$(cfg packages)" other-package 'autosave off writes nothing'
+# a profile that cannot be detected is told to the system log, once per distinct reason
+new_root
+daemon
+has "$MOCK_DIR/logger.log" 'init failed with exit code 1: firmware profile could not be detected: cannot read the board data' 'the daemon tells why init failed'
+has "$MOCK_DIR/logger.log" 'firmware profile unavailable: cannot read the board data' 'the reason of the profile is logged'
+: > "$MOCK_DIR/logger.log"
+daemon
+[ ! -s "$MOCK_DIR/logger.log" ] || fail "the same failure is logged again: $(cat "$MOCK_DIR/logger.log")"
+ou status
+has "$out" 'profile_error=cannot read the board data' 'status shows why init failed'
 pass 'daemon'
 
 # ---------- extroot-stage ----------

@@ -1,0 +1,31 @@
+#!/bin/sh
+# Moves the OpenWrt release in feed URLs (stdin) to another release (stdout). Whole path segments
+# only: /25.12.5/ becomes /25.12.6/, and /25.12/ becomes /26.1/ when the series changes, while
+# /25.12.50/ and /25.12.5.1/ stay as they are. Used by the feeds hook (after a flash) and by the
+# check of the feeds before an upgrade (the feed of the target release).
+#   rewrite-release <old release> <new release>
+
+set -eu
+
+old=${1:?usage: rewrite-release <old release> <new release>}
+new=${2:?usage: rewrite-release <old release> <new release>}
+
+# series_of <release>: 25.12.6 -> 25.12; empty when the release has no patch part.
+series_of() {
+	case $1 in
+		*.*.*) printf '%s\n' "${1%.*}" ;;
+	esac
+}
+
+# dots_escaped <text>: for use inside a sed pattern.
+dots_escaped() { printf '%s' "$1" | sed 's/\./\\./g'; }
+
+old_series=$(series_of "$old")
+new_series=$(series_of "$new")
+old_re=$(dots_escaped "$old")
+set -- -e "s#/${old_re}/#/${new}/#g" -e "s#/${old_re}\$#/${new}#"
+if [ -n "$old_series" ] && [ -n "$new_series" ] && [ "$old_series" != "$new_series" ]; then
+	old_re=$(dots_escaped "$old_series")
+	set -- "$@" -e "s#/${old_re}/#/${new_series}/#g" -e "s#/${old_re}\$#/${new_series}#"
+fi
+sed "$@"

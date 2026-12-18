@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.7.0-r12 - 2026-12-19
+
+- **One package per OpenWrt release.** A package is built and tested for one release (25.12.0 to 25.12.6). Installed
+  on any other, `apk add` ends with an error and a one-line message that names both releases. Every release has its
+  own feed:
+  `https://pipzic.github.io/openwrt-upgrade/<release>/packages.adb`. The old feed `.../25.12/` is gone: **run
+  `install.sh` again** on every router to switch to the feed of its release (the package list and your settings are
+  kept). `openwrt-upgrade status` shows the release the package was built for (`built_for`).
+- Before an upgrade, `check`, `test-build` and `upgrade` look whether the third-party feeds already have packages for
+  the target release. A missing feed is a warning. If the feed of this project is missing, `upgrade` refuses, because
+  the restore would lose the newer packages of this tool; try again when the new release is in the feed.
+- Works with the stock `owut` of OpenWrt 25.12.0 to 25.12.6 (versions before 2026.10.25), which rejects
+  `--repositories-mode`: the option is now passed only when the installed `owut` supports it. When `owut` fails, its message is shown in the error instead of
+  only "cannot read the release data".
+- x86 and other boards whose board name is not a firmware profile name (x86/64 has the single profile `generic`) are
+  detected the way `owut` does. Every failure of the profile detection now says why: in the command output, in the
+  system log (once per reason) and as `profile_error` in `openwrt-upgrade status`.
+- `upgrade` prints one line before the flash: the router flashes and reboots (twice when extroot is used), the SSH
+  session drops and the restore continues by itself. The same is said in the steps of the status page.
+- README: Docker with extroot needs its data directory on the external disk outside the root overlay.
+
 ## 0.6.4-r11 - 2026-12-15
 
 - Status page: opening the page again while a check for updates is still running no longer shows "Another operation

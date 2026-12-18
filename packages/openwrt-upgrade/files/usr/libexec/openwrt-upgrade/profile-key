@@ -1,0 +1,62 @@
+#!/bin/sh
+# shellcheck disable=SC3043  # local is supported by BusyBox ash and dash
+# Prints the key of this router's profile in a downloaded profiles.json, found the way owut does:
+#   1. the board name with every "," replaced by "_" (most routers: vendor,model -> vendor_model);
+#   2. else the profile whose supported_devices lists the board name;
+#   3. else, when the target has a single profile (x86/64 has only "generic"), that one.
+# Without a match it says why on stderr and exits 1.
+#   profile-key <profiles.json> <board name> <release version> <target, like x86/64>
+
+set -eu
+
+file=${1:?usage: profile-key <profiles.json> <board name> <version> <target>}
+board=${2-}
+version=${3:?usage: profile-key <profiles.json> <board name> <version> <target>}
+target=${4:?usage: profile-key <profiles.json> <board name> <version> <target>}
+
+fail() {
+	printf '%s\n' "$*" >&2
+	exit 1
+}
+
+[ -n "$board" ] || fail 'the board name of the router is unknown'
+case "$board$version$target" in *[!A-Za-z0-9._,/-]*) fail 'the board name, release or target has unexpected characters' ;; esac
+
+# has_profile <key>: true when profiles.json has a profile with this key.
+has_profile() { jsonfilter -i "$file" -e "@.profiles[\"$1\"]" > /dev/null 2>&1; }
+
+# key_of_prefix <image prefix>: the profile key is the end of the image name, which is
+# openwrt-<version>-<target with - for />-<key>. Prints nothing when the name has another form.
+key_of_prefix() {
+	local head
+	head="openwrt-$version-$(printf '%s' "$target" | tr '/' '-')-"
+	case $1 in
+		"$head"?*) printf '%s\n' "${1#"$head"}" ;;
+	esac
+}
+
+key=$(printf '%s' "$board" | tr ',' '_')
+if has_profile "$key"; then
+	printf '%s\n' "$key"
+	exit 0
+fi
+
+prefix=$(jsonfilter -i "$file" -e "@.profiles[@.supported_devices[*]=\"$board\"].image_prefix" 2> /dev/null | head -n 1)
+if [ -n "$prefix" ]; then
+	key=$(key_of_prefix "$prefix")
+	if [ -n "$key" ] && has_profile "$key"; then
+		printf '%s\n' "$key"
+		exit 0
+	fi
+fi
+
+prefixes=$(jsonfilter -i "$file" -e '@.profiles[*].image_prefix' 2> /dev/null)
+if [ -n "$prefixes" ] && [ "$(printf '%s\n' "$prefixes" | wc -l | tr -d ' ')" = 1 ]; then
+	key=$(key_of_prefix "$prefixes")
+	if [ -n "$key" ] && has_profile "$key"; then
+		printf '%s\n' "$key"
+		exit 0
+	fi
+fi
+
+fail "no firmware profile of the release matches the board $board (neither a profile named $(printf '%s' "$board" | tr ',' '_'), nor one that lists it in supported_devices, nor a single profile)"

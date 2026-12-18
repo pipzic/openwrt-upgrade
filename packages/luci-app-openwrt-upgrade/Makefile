@@ -6,8 +6,10 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-openwrt-upgrade
 # scripts/build.sh substitutes these two values from versions.env.
-PKG_VERSION:=0.6.4
-PKG_RELEASE:=11
+PKG_VERSION:=0.7.0
+PKG_RELEASE:=12
+# The OpenWrt release this build is for; scripts/build.sh substitutes it (see the core Makefile).
+OU_RELEASE:=unset
 
 PKG_LICENSE:=Apache-2.0
 PKG_LICENSE_FILES:=LICENSE
@@ -56,6 +58,18 @@ define Package/$(PKG_NAME)/install
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/openwrt-upgrade.ru.lmo $(1)/usr/lib/lua/luci/i18n/openwrt-upgrade.ru.lmo
 	$(CP) -r ./root/. $(1)/
 	chmod 0755 $(1)/usr/libexec/rpcd/openwrt-upgrade
+endef
+
+# Same guard as the core package: the message and the exit code of apk (see the note in the core Makefile).
+define Package/$(PKG_NAME)/preinst
+#!/bin/sh
+[ -z "$${IPKG_INSTROOT}" ] || exit 0
+have=$$(. /etc/openwrt_release 2>/dev/null; echo "$$DISTRIB_RELEASE")
+[ "$$have" = "$(OU_RELEASE)" ] || {
+	echo "luci-app-openwrt-upgrade: this package is built for OpenWrt $(OU_RELEASE), but this router runs OpenWrt $${have:-unknown}; run install.sh again to get the matching package" >&2
+	exit 1
+}
+exit 0
 endef
 
 # rpcd scans its plugin directory when it starts or reloads.

@@ -7,8 +7,11 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=openwrt-upgrade
 # scripts/build.sh substitutes these two values from versions.env.
-PKG_VERSION:=0.6.4
-PKG_RELEASE:=11
+PKG_VERSION:=0.7.0
+PKG_RELEASE:=12
+# The OpenWrt release this build is for; scripts/build.sh substitutes it for every release of
+# versions.env. "unset" is never a real release, so an unsubstituted build refuses to install.
+OU_RELEASE:=unset
 
 PKG_LICENSE:=Apache-2.0
 PKG_LICENSE_FILES:=LICENSE
@@ -56,6 +59,25 @@ define Package/openwrt-upgrade/install
 	$(INSTALL_BIN) ./files/usr/libexec/openwrt-upgrade/* $(1)/usr/libexec/openwrt-upgrade/
 	$(INSTALL_BIN) ./files/usr/share/openwrt-upgrade/hooks.d/* $(1)/usr/share/openwrt-upgrade/hooks.d/
 	$(INSTALL_DATA) ./files/usr/share/openwrt-upgrade/image-packages $(1)/usr/share/openwrt-upgrade/image-packages
+	echo '$(OU_RELEASE)' > $(1)/usr/share/openwrt-upgrade/release
+endef
+
+# The package is built and tested for one OpenWrt release and must not run on another. Image builds
+# (IPKG_INSTROOT set) have no running release to compare with.
+#!NOTE: apk 3 does not abort the installation when a pre-install script fails (checked in the official
+# 25.12.5 rootfs): it prints the script's message, unpacks the files anyway, runs the post-install script
+# and exits with code 1. So the refusal is the message and the exit code of apk. Making apk refuse for real
+# would take a version dependency on a base package, which the project forbids (apk would upgrade it after
+# an extroot flash).
+define Package/openwrt-upgrade/preinst
+#!/bin/sh
+[ -z "$${IPKG_INSTROOT}" ] || exit 0
+have=$$(. /etc/openwrt_release 2>/dev/null; echo "$$DISTRIB_RELEASE")
+[ "$$have" = "$(OU_RELEASE)" ] || {
+	echo "openwrt-upgrade: this package is built for OpenWrt $(OU_RELEASE), but this router runs OpenWrt $${have:-unknown}; run install.sh again to get the matching package" >&2
+	exit 1
+}
+exit 0
 endef
 
 # A running upgrade is never restarted from here: when the restore itself installs this
@@ -63,6 +85,9 @@ endef
 define Package/openwrt-upgrade/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
+# A package of another release is left inactive (apk 3 installs it anyway, see the preinst note).
+have=$$(. /etc/openwrt_release 2>/dev/null; echo "$$DISTRIB_RELEASE")
+[ "$$have" = "$(OU_RELEASE)" ] || exit 0
 # Enable on the first install only; an upgrade keeps a service the user has disabled.
 [ -e /etc/rc.d/S98openwrt-upgrade ] || [ -e /etc/openwrt-upgrade/phase ] || /etc/init.d/openwrt-upgrade enable
 if [ -d /var/run/openwrt-upgrade.lock ]; then

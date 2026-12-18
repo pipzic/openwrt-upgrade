@@ -37,6 +37,12 @@ LOCKDIR=$ROOT/var/run/openwrt-upgrade.lock
 CACHE=$ROOT/var/run/openwrt-upgrade/cache
 # The apk 3 text database of the installed packages.
 INSTALLED=$ROOT/lib/apk/db/installed
+# The OpenWrt release this package was built for (written at build time; the package refuses to
+# install on another release).
+BUILT_FOR_FILE=$ROOT/usr/share/openwrt-upgrade/release
+# The repository list of this project's own feed: after a flash it must have packages for the new
+# release, otherwise the restore would lose the newer packages of this tool.
+OWN_FEED_LIST=openwrt-upgrade.list
 # Path of the init script inside the image; it is a path on the router, not under OU_ROOT.
 INIT_SCRIPT=/usr/libexec/openwrt-upgrade/firstboot
 
@@ -669,27 +675,51 @@ BEGIN {
 	for (p in bk) if (!(p in rom)) print "add", p, ((p in fsize) ? fsize[p] : "-")
 }'
 
+# profile_problem <text>: remembers in RAM why the firmware profile of this router is unavailable
+# (status shows it) and tells the system log once per distinct text; returns 1 so callers can
+# end with it. profile_ok forgets the problem.
+profile_problem() {
+	local last
+	last=$(cat "$CACHE/profile-error" 2> /dev/null || :)
+	if [ "$last" != "$1" ]; then
+		syslog "firmware profile unavailable: $1"
+		mkdir -p "$CACHE" 2> /dev/null && printf '%s\n' "$1" > "$CACHE/profile-error" 2> /dev/null || :
+	fi
+	return 1
+}
+
+profile_ok() { rm -f "$CACHE/profile-error"; }
+
 # stock_defaults: the default and device packages of this router from the firmware profile of the
 # release (profiles.json). The list is kept in RAM per release: it cannot change within a boot.
+# The profile of the board is found by profile-key (boards that are no key of profiles.json, such
+# as x86, included). Every failure is recorded by profile_problem.
 stock_defaults() {
-	local rel file board version target profile tmp url
+	local rel file board version target name profile tmp url err
 	rel=$(current_release)
-	case $rel in '' | *[!A-Za-z0-9._-]*) return 1 ;; esac
+	case $rel in '' | *[!A-Za-z0-9._-]*) profile_problem 'the release of the router is unknown'; return 1 ;; esac
 	file=$CACHE/defaults.$rel
 	if [ -s "$file" ]; then
 		cat "$file"
 		return 0
 	fi
-	board=$(ubus call system board 2> /dev/null) || return 1
-	version=$(jsonfilter -s "$board" -e '@.release.version' 2> /dev/null) || return 1
-	target=$(jsonfilter -s "$board" -e '@.release.target' 2> /dev/null) || return 1
-	profile=$(jsonfilter -s "$board" -e '@.board_name' 2> /dev/null | tr ',' '_') || return 1
-	[ -n "$version" ] && [ -n "$target" ] && [ -n "$profile" ] || return 1
-	case "$version:$target:$profile" in *[!A-Za-z0-9._:/-]*) return 1 ;; esac
+	board=$(ubus call system board 2> /dev/null) || { profile_problem 'cannot read the board data (ubus call system board failed)'; return 1; }
+	version=$(jsonfilter -s "$board" -e '@.release.version' 2> /dev/null) || version=
+	target=$(jsonfilter -s "$board" -e '@.release.target' 2> /dev/null) || target=
+	name=$(jsonfilter -s "$board" -e '@.board_name' 2> /dev/null) || name=
+	[ -n "$version" ] && [ -n "$target" ] || { profile_problem 'the release or target of the router is unknown'; return 1; }
+	case "$version:$target" in *[!A-Za-z0-9._:/-]*) profile_problem 'invalid release or target of the router'; return 1 ;; esac
 	url=https://downloads.openwrt.org/releases/$version/targets/$target/profiles.json
 	tmp=$(mktemp -d "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
 	if ! wget -q -T 20 -O "$tmp/profiles.json" "$url" 2> /dev/null; then
 		rm -rf "$tmp"
+		profile_problem "cannot download the firmware profile $url"
+		return 1
+	fi
+	if ! profile=$(sh "$LIBEXEC/profile-key" "$tmp/profiles.json" "$name" "$version" "$target" 2>&1); then
+		err=$(printf '%s\n' "$profile" | head -n 1)
+		rm -rf "$tmp"
+		profile_problem "$err"
 		return 1
 	fi
 	{
@@ -698,8 +728,10 @@ stock_defaults() {
 	} | grep -v '^-' | awk '/^[A-Za-z0-9][A-Za-z0-9+_.-]*$/' | LC_ALL=C sort -u > "$tmp/list" || :
 	if [ ! -s "$tmp/list" ]; then
 		rm -rf "$tmp"
+		profile_problem "the firmware package list of the profile $profile is empty"
 		return 1
 	fi
+	profile_ok
 	mkdir -p "$CACHE"
 	if cp "$tmp/list" "$CACHE/defaults.new.$$"; then mv "$CACHE/defaults.new.$$" "$file" || rm -f "$CACHE/defaults.new.$$"; fi
 	cat "$tmp/list"
@@ -707,6 +739,14 @@ stock_defaults() {
 }
 
 # Set by stock_set: where the stock package names come from, "defaults" or "image".
+#!NOTE: the stock set is the closure of profiles.json (default and device packages), not the
+# package database of the running image (/rom/lib/apk/db/installed), on purpose. A stock x86 image
+# really ships luci, luci-ssl and luci-app-attendedsysupgrade although profiles.json does not list
+# them (checked in the official 25.12.5 x86/64 rootfs), but the new image is built by the image
+# server from exactly profiles.json plus the chosen packages, so it will not have them. Counting
+# the running image's packages as stock would drop them from the profile, and LuCI would be gone
+# after the flash; as profile packages they are reinstalled by the restore. The image database is
+# only the fallback when profiles.json is unavailable (stock_kind image).
 STOCK_KIND=
 # stock_set <out file> <profile file>: the names of the packages of the stock image. Normally the
 # closure of the default packages; without them (no network) the packages of the running image
@@ -1079,14 +1119,50 @@ END {
 	if (nlatest != "") print "version=" nlatest
 }'
 
+# Set when the release data cannot be read: the first lines of what owut said, for the error.
+VERSIONS_ERROR=
+# Remembered answer of owut_has_repositories_mode.
+OWUT_REPO_MODE=
+
+# owut_has_repositories_mode: true when this owut knows --repositories-mode (owut 2026.10.25 and
+# newer). The owut of OpenWrt 25.12.0 to 25.12.5 rejects the option as invalid, and it has no
+# repository handling that could need disabling: it never sends third-party repositories to the
+# image server (checked: "owut dump" and "owut check" work in a 25.12.5 rootfs with a third-party feed
+# configured). So the option is passed only when the installed owut lists it in its usage text.
+owut_has_repositories_mode() {
+	if [ -z "$OWUT_REPO_MODE" ]; then
+		if owut --help 2>&1 | grep -q -e '--repositories-mode'; then OWUT_REPO_MODE=yes; else OWUT_REPO_MODE=no; fi
+	fi
+	[ "$OWUT_REPO_MODE" = yes ]
+}
+
+# owut_repo_args: prints the repositories option for owut when it is supported (no output otherwise).
+# The words never contain spaces or glob characters, so the caller may leave the output unquoted.
+owut_repo_args() {
+	if owut_has_repositories_mode; then printf '%s\n' '--repositories-mode disable'; fi
+}
+
 # versions_report: the light check output without the cache line; fails when the release data
-# cannot be read.
+# cannot be read (VERSIONS_ERROR then holds the reason owut gave).
 versions_report() {
-	local dump branch cur rcflag
+	local dump branch cur rcflag errf rc=0 lines missing v name
 	cur=$(current_release)
-	dump=$(owut dump --repositories-mode disable) || return 1
-	branch=$(jsonfilter -s "$dump" -e '@.release.branch' 2> /dev/null) || return 1
-	[ -n "$branch" ] || return 1
+	VERSIONS_ERROR=
+	errf=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	# shellcheck disable=SC2046  # the option words contain no spaces or glob characters
+	dump=$(owut dump $(owut_repo_args) 2> "$errf") || rc=$?
+	if [ "$rc" != 0 ]; then
+		VERSIONS_ERROR=$(awk 'NF && n < 3 { n++; printf "%s%s", (n > 1 ? "; " : ""), $0 }' "$errf")
+		[ -n "$VERSIONS_ERROR" ] || VERSIONS_ERROR="owut dump exited with code $rc"
+		rm -f "$errf"
+		return 1
+	fi
+	rm -f "$errf"
+	branch=$(jsonfilter -s "$dump" -e '@.release.branch' 2> /dev/null) || branch=
+	if [ -z "$branch" ]; then
+		VERSIONS_ERROR='the release data of owut has no branch'
+		return 1
+	fi
 	printf 'current_version=%s\n' "$cur"
 	printf 'current_branch=%s\n' "$branch"
 	# A release candidate compares by its number (the final release of it is newer); a snapshot has
@@ -1099,10 +1175,17 @@ versions_report() {
 		printf 'latest_in_branch=\nupgrade_available=no\n'
 		return 0
 	fi
-	{
+	lines=$({
 		jsonfilter -s "$dump" -e '@.release.branches[*].versions[*]' 2> /dev/null | awk '{ print "V\t" $0 }'
 		jsonfilter -s "$dump" -e '@.release.branches[*].latest' 2> /dev/null | awk '{ print "L\t" $0 }'
-	} | awk -v cur="$cur" -v br="$branch" -v rc="$rcflag" "$AWK_VERSIONS"
+	} | awk -v cur="$cur" -v br="$branch" -v rc="$rcflag" "$AWK_VERSIONS")
+	printf '%s\n' "$lines"
+	# Which third-party feeds have no index for a newer version yet: "<version>:<list name>,...".
+	missing=
+	for v in $(printf '%s\n' "$lines" | sed -n 's/^version=//p'); do
+		for name in $(feeds_missing "$v"); do missing="$missing${missing:+,}$v:$name"; done
+	done
+	printf 'feeds_missing=%s\n' "$missing"
 }
 
 # versions_load <refresh 0|1> <file>: writes the light check output into the file, from the cache
@@ -1126,8 +1209,10 @@ versions_load() {
 	rm -f "$body"
 }
 
-# default_version: the latest release of the current branch, from the release data; the current
-# version when nothing newer exists.
+# default_version: sets DEFAULT_VERSION to the latest release of the current branch, from the
+# release data; the current version when nothing newer exists. It sets a variable instead of
+# printing, so VERSIONS_ERROR stays visible to the caller.
+DEFAULT_VERSION=
 default_version() {
 	local tmp latest
 	tmp=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
@@ -1139,7 +1224,65 @@ default_version() {
 	rm -f "$tmp"
 	[ -n "$latest" ] || latest=$(current_release)
 	valid_version "$latest" || return 1
-	printf '%s\n' "$latest"
+	DEFAULT_VERSION=$latest
+}
+
+# ---------- third-party feeds of the target release ----------
+# The repository lists of the router (all but distfeeds.list) carry the release in their URLs, and
+# the feeds hook moves them to the new release after the flash. A feed that has no index for the
+# new release yet would leave its packages uninstallable, so it is looked at before the flash.
+
+# feed_urls: "<list file name><TAB><url>" for every repository of the third-party lists.
+feed_urls() {
+	local list name line
+	for list in "$ROOT"/etc/apk/repositories.d/*.list; do
+		[ -f "$list" ] || continue
+		name=${list##*/}
+		[ "$name" != distfeeds.list ] || continue
+		sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' "$list" | while IFS= read -r line; do
+			# A repository may start with an @tag word.
+			printf '%s\t%s\n' "$name" "${line##* }"
+		done
+	done
+}
+
+# feeds_missing <version>: the names of the repository lists whose index for that release cannot be
+# fetched, one per line, each once. A URL without the current release in it is not checked. The
+# fetch is one plain download of the index: wget is the uclient-fetch of OpenWrt.
+feeds_missing() {
+	local version="$1" current name url new
+	current=$(current_release)
+	[ -n "$current" ] && [ "$version" != "$current" ] || return 0
+	feed_urls | while IFS="	" read -r name url; do
+		new=$(printf '%s\n' "$url" | sh "$LIBEXEC/rewrite-release" "$current" "$version")
+		[ "$new" != "$url" ] || continue
+		if ! wget -q -T 20 -O /dev/null "$new" 2> /dev/null; then printf '%s\n' "$name"; fi
+	done | awk '!seen[$0]++'
+}
+
+# own_feed_message <version>: why the upgrade is refused when the feed of this project is not ready.
+own_feed_message() {
+	printf 'the openwrt-upgrade feed (%s) has no packages for OpenWrt %s yet, so this tool would be lost after the flash; try again when the feed has that release' "$OWN_FEED_LIST" "$1"
+}
+
+# feeds_report <version> <note|warn>: the feed check of test-build (note: nothing is written) and
+# upgrade (warn: the warning stays in the log). Sets FEEDS_OWN_MISSING to 1 when the feed of this
+# project is not ready for the release; other feeds only get a warning line.
+FEEDS_OWN_MISSING=0
+# Set by feeds_report: the lists without an index for the release, comma separated.
+FEEDS_MISSING=
+feeds_report() {
+	local name missing
+	FEEDS_OWN_MISSING=0
+	missing=$(feeds_missing "$1")
+	FEEDS_MISSING=$(printf '%s' "$missing" | tr '\n' ',')
+	for name in $missing; do
+		if [ "$name" = "$OWN_FEED_LIST" ]; then
+			FEEDS_OWN_MISSING=1
+		else
+			"$2" "the feed in $name has no packages for OpenWrt $1 yet; its packages cannot be installed after the flash until it has"
+		fi
+	done
 }
 
 # ---------- build and size check ----------
@@ -1159,7 +1302,8 @@ build_image() {
 	size_collect "$image"
 	if [ "$SHOW_SIZES" = 1 ]; then size_print; fi
 	ram_check
-	set -- --clean-slate --init-script "$INIT_SCRIPT" --repositories-mode disable
+	set -- --clean-slate --init-script "$INIT_SCRIPT"
+	if owut_has_repositories_mode; then set -- "$@" --repositories-mode disable; fi
 	[ -z "$image" ] || set -- "$@" --add "$(printf '%s' "$image" | tr '\n' ' ' | sed 's/ $//')"
 	if [ "$version" = "$current" ]; then set -- "$@" --force; fi
 	owut check "$@" --version-to "$version" || die 1 'owut check failed'
@@ -1203,6 +1347,11 @@ cmd_status() {
 	printf 'phase=%s\n' "$(phase)"
 	printf 'release=%s\n' "$(current_release)"
 	printf 'release_name=%s\n' "$(release_name)"
+	# The release the installed package was built for; it differs from release only after a flash,
+	# until the restore has installed the package of the new release.
+	printf 'built_for=%s\n' "$(cat "$BUILT_FOR_FILE" 2> /dev/null || :)"
+	# Why the firmware profile is unavailable (empty when it is fine), see profile_problem.
+	printf 'profile_error=%s\n' "$(cat "$CACHE/profile-error" 2> /dev/null || :)"
 	printf 'board=%s\n' "$(board_name)"
 	printf 'baked=%s\n' "$(uci -q get openwrt-upgrade.main.image_package 2> /dev/null | wc -w | tr -d ' ')"
 	printf 'capacity=%s\n' "$(flash_capacity)"
@@ -1469,17 +1618,22 @@ cmd_save() {
 
 # init: first profile from the firmware profile of the model (needs the network).
 cmd_init() {
-	local tmp
+	local tmp why
 	lock_acquire
 	[ ! -f "$PROFILE" ] || return 0
 	[ -r "$WORLD" ] || die 1 'package selection is unavailable'
 	mkdir -p "$CONFIG"
 	# Detect in RAM first: a failing detect (for example offline) must not touch the flash.
 	tmp=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
-	if ! sh "$LIBEXEC/detect" > "$tmp"; then
-		rm -f "$tmp"
-		die 1 'firmware profile could not be detected'
+	if ! sh "$LIBEXEC/detect" > "$tmp" 2> "$tmp.err"; then
+		why=$(awk 'NF && n < 3 { n++; printf "%s%s", (n > 1 ? "; " : ""), $0 }' "$tmp.err")
+		rm -f "$tmp" "$tmp.err"
+		[ -n "$why" ] || why='detect failed without a message'
+		profile_problem "$why" || :
+		die 1 "firmware profile could not be detected: $why"
 	fi
+	rm -f "$tmp.err"
+	profile_ok
 	LC_ALL=C sort -u "$tmp" > "$CONFIG/.packages.new"
 	mv "$CONFIG/.packages.new" "$PROFILE"
 	normalize_world > "$tmp"
@@ -1503,7 +1657,7 @@ cmd_check() {
 	tmp=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
 	if ! versions_load "$refresh" "$tmp"; then
 		rm -f "$tmp"
-		die 1 'cannot read the release data'
+		die 1 "cannot read the release data${VERSIONS_ERROR:+: $VERSIONS_ERROR}"
 	fi
 	cat "$tmp"
 	rm -f "$tmp"
@@ -1520,12 +1674,16 @@ cmd_test_build() {
 	lock_acquire
 	[ "$(phase)" = idle ] || die 4 'another upgrade is pending'
 	if [ -z "$version" ]; then
-		version=$(default_version) || die 1 'cannot find the latest release of the current branch'
+		default_version || die 1 "cannot find the latest release of the current branch${VERSIONS_ERROR:+: $VERSIONS_ERROR}"
+		version=$DEFAULT_VERSION
 	fi
 	image_file=${OU_IMAGE:-/tmp/openwrt-upgrade-firmware.bin}
 	SHOW_SIZES=1
+	feeds_report "$version" note
+	if [ "$FEEDS_OWN_MISSING" = 1 ]; then note "$(own_feed_message "$version")"; fi
 	build_image "$version" "$image_file" || rc=$?
 	printf 'target_version=%s\n' "$version"
+	printf 'feeds_missing=%s\n' "$FEEDS_MISSING"
 	printf 'image_size=%s\n' "$SIZE_IMAGE"
 	printf 'fits=%s\n' "$(fits_of "$SIZE_IMAGE" "$SIZE_CAP")"
 	printf 'ram=%s\n' "$RAM_STATE"
@@ -1546,6 +1704,10 @@ cmd_upgrade() {
 	: > "$LOG"
 	rm -f "$WARNINGS" "$RESULT" "$PENDING" "$RESTORE_RETRIES"
 	current=$(current_release)
+	# The restore reinstalls this tool from its own feed of the new release: without it the tool
+	# and its newer packages would be lost, so this is a refusal, not a warning.
+	feeds_report "$version" warn
+	[ "$FEEDS_OWN_MISSING" = 0 ] || die 1 "$(own_feed_message "$version")"
 	backup_id="$version-$(date +%s)"
 	image_file=${OU_IMAGE:-/tmp/openwrt-upgrade-firmware.bin}
 	# The same build and size steps as test-build; success keeps the image for the flash. An image
@@ -1564,7 +1726,9 @@ cmd_upgrade() {
 	write_file "$BACKUP_FILE" "$backup_id"
 	set_phase prepared
 	log "upgrade $current -> $version prepared"
-	if ! owut install --image "$image_file" --repositories-mode disable; then
+	printf 'The router now flashes and reboots (twice when extroot is used). The SSH session drops; the package restore then continues by itself (follow it with: openwrt-upgrade log).\n'
+	# shellcheck disable=SC2046  # the option words contain no spaces or glob characters
+	if ! owut install --image "$image_file" $(owut_repo_args); then
 		set_phase idle
 		die 1 'firmware installation failed'
 	fi
@@ -1681,6 +1845,26 @@ install_missing() {
 		fi
 	done < "$list"
 	rm -f "$list"
+	reinstall_own
+}
+
+# reinstall_own: every release builds the same package version, so after an extroot flash the carried
+# over apk database lists the tool as installed and apk would never replace the old release's files.
+# When the release it was built for differs from the running one, it is reinstalled from the new feed.
+# Runs last: the tool replaces its own files.
+reinstall_own() {
+	local built cur pkg msg
+	built=$(cat "$BUILT_FOR_FILE" 2> /dev/null || :)
+	cur=$(current_release)
+	{ [ -n "$built" ] && [ -n "$cur" ] && [ "$built" != "$cur" ]; } || return 0
+	set --
+	for pkg in openwrt-upgrade luci-app-openwrt-upgrade; do
+		if apk info -e "$pkg" > /dev/null 2>&1; then set -- "$@" "$pkg"; fi
+	done
+	[ $# -gt 0 ] || return 0
+	if ! msg=$(apk add --force-reinstall "$@" 2>&1); then
+		warn "cannot reinstall $* for OpenWrt $cur: $(printf '%s\n' "$msg" | tail -n 1)"
+	fi
 }
 
 finish_restore() {
@@ -1784,9 +1968,19 @@ cmd_retry() {
 
 # sub <command...>: runs a command of this script as a separate process, so it takes its own lock.
 sub() {
-	local rc=0
-	sh "$0" "$@" > /dev/null 2>&1 || rc=$?
-	if [ "$rc" != 0 ] && [ "$rc" != 75 ]; then syslog "$* failed with exit code $rc"; fi
+	local rc=0 errf why last
+	errf=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	sh "$0" "$@" > /dev/null 2> "$errf" || rc=$?
+	if [ "$rc" != 0 ] && [ "$rc" != 75 ]; then
+		# The reason is the last message of the command; the same failure is told once, not every minute.
+		why=$(sed -n 's/^openwrt-upgrade: //p' "$errf" | tail -n 1)
+		last=$(cat "$ROOT/var/run/openwrt-upgrade.sub-error" 2> /dev/null || :)
+		if [ "$last" != "$* $rc $why" ]; then
+			syslog "$* failed with exit code $rc${why:+: $why}"
+			printf '%s\n' "$* $rc $why" > "$ROOT/var/run/openwrt-upgrade.sub-error" 2> /dev/null || :
+		fi
+	fi
+	rm -f "$errf"
 	return 0
 }
 
@@ -1838,8 +2032,19 @@ cmd_daemon() {
 }
 
 main() {
-	local cmd="${1-status}"
+	local built cur cmd="${1-status}"
 	[ $# -eq 0 ] || shift
+	# A package built for another release must not act on this one. The commands that drive the restore
+	# after a flash (daemon, firstboot, restore, retry, resume) stay open: the restore fixes the mismatch.
+	case $cmd in
+		packages | add | remove | image | analyze | hooks | hook | check | test-build | upgrade | save | init)
+			built=$(cat "$BUILT_FOR_FILE" 2> /dev/null || :)
+			cur=$(current_release)
+			if [ -n "$built" ] && [ -n "$cur" ] && [ "$built" != "$cur" ]; then
+				die 1 "this package is built for OpenWrt $built, but this router runs OpenWrt $cur; run install.sh again to get the matching package"
+			fi
+			;;
+	esac
 	case $cmd in
 		status) cmd_status ;;
 		packages) cmd_packages ;;

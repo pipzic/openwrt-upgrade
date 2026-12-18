@@ -1,31 +1,41 @@
 #!/bin/sh
+# Lists the packages installed on top of the stock firmware of this router. Every failure prints
+# a message on stderr and exits 1.
 
 set -eu
+
+fail() {
+	printf '%s\n' "$*" >&2
+	exit 1
+}
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
-board=$(ubus call system board)
-version=$(printf '%s' "$board" | jsonfilter -e '@.release.version')
-target=$(printf '%s' "$board" | jsonfilter -e '@.release.target')
-profile=$(printf '%s' "$board" | jsonfilter -e '@.board_name' | tr ',' '_')
-[ -n "$version" ] && [ -n "$target" ] && [ -n "$profile" ] || { echo 'Router profile is incomplete.' >&2; exit 1; }
-case "$version:$target:$profile" in *[!A-Za-z0-9._:/-]*) echo 'Invalid router profile.' >&2; exit 1 ;; esac
+LIBEXEC=${OU_ROOT:-}/usr/libexec/openwrt-upgrade
+board=$(ubus call system board 2> /dev/null) || fail 'cannot read the board data (ubus call system board failed)'
+version=$(jsonfilter -s "$board" -e '@.release.version' 2> /dev/null) || version=
+target=$(jsonfilter -s "$board" -e '@.release.target' 2> /dev/null) || target=
+name=$(jsonfilter -s "$board" -e '@.board_name' 2> /dev/null) || name=
+[ -n "$version" ] && [ -n "$target" ] || fail 'the release or target of the router is unknown'
+case "$version:$target" in *[!A-Za-z0-9._:/-]*) fail 'invalid release or target of the router' ;; esac
 url="https://downloads.openwrt.org/releases/$version/targets/$target/profiles.json"
-wget -q -O "$tmp/profiles.json" "$url" || { echo 'Cannot download firmware profile.' >&2; exit 1; }
-jsonfilter -i "$tmp/profiles.json" -e '@.default_packages[*]' > "$tmp/defaults"
-jsonfilter -i "$tmp/profiles.json" -e "@.profiles[\"$profile\"].device_packages[*]" >> "$tmp/defaults"
-[ -s "$tmp/defaults" ] || { echo 'Firmware package list is empty.' >&2; exit 1; }
-grep -v '^-' "$tmp/defaults" > "$tmp/request"
+wget -q -O "$tmp/profiles.json" "$url" 2> /dev/null || fail "cannot download the firmware profile $url"
+profile=$(sh "$LIBEXEC/profile-key" "$tmp/profiles.json" "$name" "$version" "$target") || exit 1
+jsonfilter -i "$tmp/profiles.json" -e '@.default_packages[*]' > "$tmp/defaults" 2> /dev/null || :
+jsonfilter -i "$tmp/profiles.json" -e "@.profiles[\"$profile\"].device_packages[*]" >> "$tmp/defaults" 2> /dev/null || :
+[ -s "$tmp/defaults" ] || fail "the firmware package list of the profile $profile is empty"
+grep -v '^-' "$tmp/defaults" > "$tmp/request" || :
 set --
 while IFS= read -r package; do
-	case "$package" in ''|*[!A-Za-z0-9+_.-]*) echo 'Invalid package name.' >&2; exit 1 ;; esac
+	case "$package" in '' | *[!A-Za-z0-9+_.-]*) fail 'invalid package name in the firmware profile' ;; esac
 	set -- "$@" "$package"
 done < "$tmp/request"
-result=$(apk query --from installed --recursive --format json --fields name "$@" 2>/dev/null) || { echo 'Cannot resolve firmware packages.' >&2; exit 1; }
-printf '%s' "$result" | jsonfilter -e '@[*].name' | LC_ALL=C sort -u > "$tmp/baseline"
-[ -s "$tmp/baseline" ] || { echo 'Firmware dependency list is empty.' >&2; exit 1; }
-sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' -e 's/[<>=~].*$//' /etc/apk/world | LC_ALL=C sort -u > "$tmp/world"
+[ "$#" -gt 0 ] || fail 'the firmware package list has no installable package'
+result=$(apk query --from installed --recursive --format json --fields name "$@" 2> /dev/null) || fail 'cannot resolve the firmware packages (apk query failed)'
+jsonfilter -s "$result" -e '@[*].name' | LC_ALL=C sort -u > "$tmp/baseline"
+[ -s "$tmp/baseline" ] || fail 'the firmware dependency list is empty'
+sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' -e 's/[<>=~].*$//' "${OU_ROOT:-}/etc/apk/world" | LC_ALL=C sort -u > "$tmp/world"
 awk 'FILENAME == ARGV[1] { baseline[$0] = 1; next } !($0 in baseline)' "$tmp/baseline" "$tmp/world" > "$tmp/candidates"
 # The profile is every package installed on top of the stock firmware: the world file minus the
 # closure of the stock defaults. "kernel" is a version pin, not a package.

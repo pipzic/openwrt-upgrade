@@ -1,13 +1,14 @@
 # OpenWrt Upgrade
 
-A package for OpenWrt 25.12 (`apk`) that upgrades the router by flashing a full image without large
+A package for OpenWrt 25.12.x (`apk`) that upgrades the router by flashing a full image without large
 packages such as Docker inside it. The image is the stock profile of the model plus a few packages the
 owner explicitly chose to include in the image. Everything else from the user's profile is reinstalled from the
 repositories after flashing. Hooks save component data before the upgrade and restore it afterwards; extroot,
 third-party apk feeds and Docker are built in.
 
 **Status:** package layout, hooks, image size check, LuCI app, signed apk feed, CI and installer are done. The
-feed is published at `https://pipzic.github.io/openwrt-upgrade/<series>/packages.adb`. This code never flashes a router by
+feed is published at `https://pipzic.github.io/openwrt-upgrade/<release>/packages.adb`, one index per OpenWrt
+release (see [Supported releases](#supported-releases)). This code never flashes a router by
 itself: installing the package and the checks are safe, and a flash starts only with the explicit command
 `openwrt-upgrade upgrade <version>`.
 
@@ -20,7 +21,7 @@ packages/openwrt-upgrade/            package Makefile (package.mk, PKGARCH:=all,
   files/etc/config/openwrt-upgrade   settings (UCI)
   files/etc/openwrt-upgrade/hooks.d/ user hooks
   files/lib/upgrade/keep.d/openwrt-upgrade   what survives a flash (instead of sysupgrade.conf)
-  files/usr/libexec/openwrt-upgrade/ detect, extroot-stage, firstboot
+  files/usr/libexec/openwrt-upgrade/ detect, profile-key, rewrite-release, extroot-stage, firstboot
   files/usr/share/openwrt-upgrade/hooks.d/   built-in hooks 10-extroot, 20-feeds, 50-docker
 packages/luci-app-openwrt-upgrade/  LuCI app (PKGARCH:=all), see "LuCI app"
   root/usr/libexec/rpcd/openwrt-upgrade      rpcd plugin, an adapter over the command
@@ -43,6 +44,21 @@ State lives in `/etc/openwrt-upgrade/`: `packages` (profile), `profile-rule`, `i
 `from-release`, `backup-id`, `upgrade.log`, `warnings`, `result`, `state/<hook>/`, `hooks.d/` (user hooks). The
 analysis cache lives in RAM only: `/var/run/openwrt-upgrade/cache/`.
 
+## Supported releases
+
+A package is built for one OpenWrt release and works on it only: the package for 25.12.5 installs on 25.12.5.
+Installed on any other release, `apk add` ends with an error and a one-line message that names both releases.
+apk 3 itself does not abort an installation when a pre-install script fails, so the files are still unpacked
+(`apk del` takes them off); a real block would need a version dependency on a base package, which this project
+does not use, because apk would then upgrade base packages after an extroot flash. A separate
+pair of packages (`openwrt-upgrade`, `luci-app-openwrt-upgrade`) is built and tested for every release listed in
+`RELEASES` of [`versions.env`](versions.env): 25.12.0, 25.12.1, 25.12.2, 25.12.3, 25.12.4, 25.12.5 and 25.12.6.
+Each release has its own feed index. When OpenWrt publishes a new 25.12.x, it is added by one word in `RELEASES`.
+
+The installer picks the feed of the release the router runs. After you upgrade the router to another release,
+the feed list moves to the new release by itself (the `20-feeds` hook); the new release must already have its
+packages in the feed, otherwise `openwrt-upgrade upgrade` refuses (see below).
+
 ## Install
 
 The official OpenWrt repositories must stay enabled: they supply `owut`, `jsonfilter` and LuCI. With
@@ -61,7 +77,6 @@ Or paste the steps over SSH. `KEY_SHA256` is the checksum from the [Security](#s
 (
   set -e
   . /etc/openwrt_release
-  SERIES=$(echo "$DISTRIB_RELEASE" | sed -n 's/^\([0-9]*\.[0-9]*\).*/\1/p')
   FEED=https://pipzic.github.io/openwrt-upgrade
   KEY_SHA256=2c5d8b123ab3ab05f7e650f02614e0a2f118380d8e50d6cf6f358e5d92f8a5dd
   umask 077
@@ -72,7 +87,7 @@ Or paste the steps over SSH. `KEY_SHA256` is the checksum from the [Security](#s
   umask 022
   mkdir -p /etc/apk/keys /etc/apk/repositories.d
   mv "$TMP_KEY" /etc/apk/keys/openwrt-upgrade.pem
-  echo "$FEED/$SERIES/packages.adb" > /etc/apk/repositories.d/openwrt-upgrade.list
+  echo "$FEED/$DISTRIB_RELEASE/packages.adb" > /etc/apk/repositories.d/openwrt-upgrade.list
   apk update > /tmp/apk-update.log 2>&1 || { cat /tmp/apk-update.log; exit 1; }
   cat /tmp/apk-update.log
   if grep -qi untrusted /tmp/apk-update.log; then rm -f /etc/apk/repositories.d/openwrt-upgrade.list; echo untrusted index >&2; exit 1; fi
@@ -88,7 +103,10 @@ apk add --upgrade openwrt-upgrade luci-app-openwrt-upgrade
 ```
 
 Leave out `luci-app-openwrt-upgrade` if you do not use the web interface. The feed list and key are kept through a
-flash (`/lib/upgrade/keep.d`); on a change of series the `20-feeds` hook rewrites the series in the list.
+flash (`/lib/upgrade/keep.d`); the `20-feeds` hook moves the release in the list to the new one.
+
+Coming from 0.6.x (one feed for the whole 25.12 series): run `install.sh` again. It replaces the feed list with the
+one of your release. Nothing else changes.
 
 ## Remove
 
@@ -217,12 +235,22 @@ Built-in hooks:
   (`extroot-stage`) and asks for a reboot; until the disk is mounted it waits (75).
 - `20-feeds` saves the `/etc/apk/keys` files that no package owns and the lists
   `/etc/apk/repositories.d/*.list` (except `distfeeds.list`); after the flash it puts them back, replacing
-  whole path segments `/<old release>/` and `/<old series>/` in URLs with the new ones.
+  whole path segments `/<old release>/` and `/<old series>/` in URLs with the new ones. This also moves the feed of
+  this project (`.../openwrt-upgrade/<release>/packages.adb`).
 - `50-docker` saves the containers and the networks with static addresses; after the packages are
   installed it starts `dockerd`, waits for the containers and restores the addresses (75 until Docker is
   ready). The wait is limited to about 300 seconds per run.
 
 ## Upgrade and restore flow
+
+Before an upgrade, `check`, `test-build` and `upgrade` look whether the third-party feeds (every list in
+`/etc/apk/repositories.d` except `distfeeds.list`) already have an index for the target release: one download of
+the index with the release moved in the URL. A feed that is not ready is a warning (`feeds_missing=` in the output).
+The feed of this project is different: without it the restore could not install the tool and its newer packages
+again, so `upgrade` refuses and `test-build` warns loudly. Try again when the new release is in the feed.
+
+`upgrade` prints one line before the flash: the router flashes and reboots (twice when extroot is used), the SSH
+session drops and the package restore continues by itself. Follow it with `openwrt-upgrade log`.
 
 `upgrade`: lock, check phase and profile, then the same build step as `test-build` (collect the image set (UCI and hooks), size estimate and memory
 check, `owut check`, `owut download`, exact size check), save the profile, `pre-upgrade`, phase `prepared`, `owut install`. After the flash `firstboot` sets `staged` and
@@ -351,16 +379,20 @@ The ACL `luci-app-openwrt-upgrade` grants read access to `status`, `packages`, `
 
 ## Feed layout
 
-One build and one index per release series, because both packages are architecture independent (`noarch`):
+One signed index per OpenWrt release; both packages are architecture independent (`noarch`) and have the same
+version in every index:
 
 ```text
-<pages>/25.12/packages.adb              signed index
-<pages>/25.12/*.apk                     openwrt-upgrade, luci-app-openwrt-upgrade
+<pages>/<release>/packages.adb          signed index, for every release of RELEASES (25.12.0 ... 25.12.6)
+<pages>/<release>/*.apk                 openwrt-upgrade, luci-app-openwrt-upgrade, built for that release
 <pages>/openwrt-upgrade.pem             the public key
 ```
 
-The installer picks the series from `DISTRIB_RELEASE` (`25.12.6` gives `25.12`). Versions are in `versions.env`;
-bump `PACKAGE_RELEASE` for every change, because `apk` only upgrades to a higher version.
+The installer uses `DISTRIB_RELEASE` as it is (`25.12.6` gives `25.12.6`). The old per-series directory `25.12/`
+is no longer published. The release a package was built for is in `/usr/share/openwrt-upgrade/release` (and
+`built_for=` of `openwrt-upgrade status`); the `preinst` of both packages compares it with `DISTRIB_RELEASE`. The package does not
+pin base packages by version: after an extroot flash apk would otherwise upgrade them, which this project forbids.
+Versions are in `versions.env`; bump `PACKAGE_RELEASE` for every change, because `apk` only upgrades to a higher version.
 
 ## Build
 
@@ -372,12 +404,16 @@ docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" --env HOME=/tm
   --volume "$PWD/out:/out" openwrt-upgrade-builder /opt/openwrt-upgrade/scripts/build.sh
 ```
 
-`build.sh` downloads the SDK of `SDK_RELEASE`, verifies it against OpenWrt's signed checksums, builds both
-packages and checks that the official repositories satisfy their dependencies. Signing needs the private key
+`build.sh` downloads the SDK of `SDK_RELEASE` (one SDK serves every release: the packages are shell and JS files
+and only the release written into them differs), verifies it against OpenWrt's signed checksums, builds both
+packages for every release of `RELEASES` and checks that the official repositories of that release satisfy their
+dependencies. Signing needs the private key
 and happens in CI only (`scripts/sign-feed.sh`, secret `APK_SIGNING_KEY` in the `github-pages` environment). CI
-(`.github/workflows/build.yml`) runs `scripts/check.sh`, builds, signs, installs the signed feed into a fresh
-official rootfs container (install, wrong key, tampered package), runs the unit tests there again under the
-release's BusyBox, and only then publishes to GitHub Pages.
+(`.github/workflows/build.yml`) runs `scripts/check.sh`, builds, signs, and tests each release in a fresh official
+rootfs container: the package of the release installs from its own feed, reports its release and works with
+the release's stock `owut`. The newest release gets the full set (wrong key, tampered package, the unit tests
+under the release's BusyBox); one more case checks that the package of the oldest release is refused on the newest.
+Only then the feeds of all releases are published to GitHub Pages.
 
 ## Security
 
@@ -407,6 +443,13 @@ It runs `tests/run.sh` and `tests/rpcd.sh` under `sh` and `dash` (the rpcd tests
 for the OpenWrt-only `jsonfilter`), checks the LuCI files (`jq empty` on the JSON, `node --check` on the views,
 `msgfmt -c` on the translation, and `sh -n` and a run of the hook template of the Hooks page; the last two are skipped with a note when the tool is missing) and runs
 `shellcheck -s sh` on all shell files of the package. `dash`, `jq` and `shellcheck` are required. The repository contains only `example.org`, RFC 5737 addresses and the public project URLs.
+
+## Docker notes
+
+Docker keeps its data in `data_root`. With extroot, put it on the external disk **outside the root overlay**, for
+example `/overlay/docker` or a separate mount. A path on the overlay root such as `/opt/docker` fails
+("overlay ... not supported as upperdir"), because Docker's overlay2 cannot sit on an overlayfs. `extroot.keep` is
+for plain data that moves to the disk unchanged (default `/opt`), not for the Docker data directory.
 
 ## Limitations
 

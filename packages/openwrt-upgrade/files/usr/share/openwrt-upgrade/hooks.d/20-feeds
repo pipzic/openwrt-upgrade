@@ -15,28 +15,10 @@ release_now() {
 	sed -n "s/^DISTRIB_RELEASE='\([^']*\)'$/\1/p" "$ROOT/etc/openwrt_release" 2> /dev/null || :
 }
 
-# series_of <release>: 25.12.6 -> 25.12; empty when the release has no patch part.
-series_of() {
-	case $1 in
-		*.*.*) printf '%s\n' "${1%.*}" ;;
-	esac
-}
-
-# dots_escaped <text>: for use inside a sed pattern.
-dots_escaped() { printf '%s' "$1" | sed 's/\./\\./g'; }
-
-# rewrite <old release> <new release> <file>: replaces whole path segments only.
+# rewrite <old release> <new release> <file>: replaces whole path segments only (shared with the
+# feed check of the core).
 rewrite() {
-	local old="$1" new="$2" file="$3" old_series new_series old_re
-	old_series=$(series_of "$old")
-	new_series=$(series_of "$new")
-	old_re=$(dots_escaped "$old")
-	set -- -e "s#/${old_re}/#/${new}/#g" -e "s#/${old_re}\$#/${new}#"
-	if [ -n "$old_series" ] && [ -n "$new_series" ] && [ "$old_series" != "$new_series" ]; then
-		old_re=$(dots_escaped "$old_series")
-		set -- "$@" -e "s#/${old_re}/#/${new_series}/#g" -e "s#/${old_re}\$#/${new_series}#"
-	fi
-	sed "$@" "$file"
+	sh "$ROOT/usr/libexec/openwrt-upgrade/rewrite-release" "$1" "$2" < "$3"
 }
 
 case $event in

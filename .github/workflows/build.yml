@@ -19,13 +19,13 @@ jobs:
     permissions:
       contents: read
     outputs:
-      test_releases: ${{ steps.read.outputs.test_releases }}
+      releases: ${{ steps.read.outputs.releases }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: read
         run: |
           . ./versions.env
-          printf 'test_releases=%s\n' "$(printf '%s\n' $TEST_RELEASES | jq -Rsc 'split("\n") | map(select(length > 0))')" >> "$GITHUB_OUTPUT"
+          printf 'releases=%s\n' "$(printf '%s\n' $RELEASES | jq -Rsc 'split("\n") | map(select(length > 0))')" >> "$GITHUB_OUTPUT"
 
   lint:
     runs-on: ubuntu-latest
@@ -39,7 +39,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends dash shellcheck jq nodejs gettext
       - run: sh scripts/check.sh
 
-  # Runs third-party source, so this job gets no secrets.
+  # Runs third-party source, so this job gets no secrets. One SDK builds the pair of packages of every release.
   build:
     needs: [config, lint]
     runs-on: ubuntu-latest
@@ -91,7 +91,8 @@ jobs:
           path: feed/
           if-no-files-found: error
 
-  # Installs and runs the packages, so this job gets no secrets either.
+  # Installs and runs the packages, so this job gets no secrets either. One job per release: each tests its
+  # own package in the rootfs of that release (the newest release gets the full set, see scripts/test.sh).
   test:
     needs: [config, sign]
     runs-on: ubuntu-latest
@@ -100,7 +101,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        release: ${{ fromJSON(needs.config.outputs.test_releases) }}
+        release: ${{ fromJSON(needs.config.outputs.releases) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: docker build --platform linux/amd64 --tag openwrt-upgrade-builder .

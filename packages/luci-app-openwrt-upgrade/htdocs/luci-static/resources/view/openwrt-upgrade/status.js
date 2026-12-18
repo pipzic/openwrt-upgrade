@@ -103,7 +103,7 @@ return view.extend({
 				E('li', {}, hookNames.length
 					? _('These hooks save component data: %s.').format(hookNames.join(', '))
 					: _('No hooks are enabled, so they will not save component data.')),
-				E('li', {}, _('The router is flashed and restarts. The network will be unavailable for a few minutes.')),
+				E('li', {}, _('The router is flashed and restarts (twice when extroot is used). The SSH session and this page drop, and the package restore continues by itself. The network will be unavailable for a few minutes.')),
 				E('li', {}, counts
 					? _('After reboot, %d packages are reinstalled from repositories, and hooks restore component data. See the log for results.').format(counts.reinstall)
 					: pending)
@@ -175,6 +175,10 @@ return view.extend({
 				else
 					availableBox.appendChild(E('span', {}, _('Updates are not checked for this version (%s).').format(current || '?')));
 			}
+			// A feed without an index for a newer release: the upgrade to it waits for the feed.
+			if (res.feeds_missing)
+				availableBox.appendChild(E('div', { 'class': 'cbi-section-descr' },
+					_('These feeds have no packages for a newer release yet (release:list): %s').format(String(res.feeds_missing).replace(/,/g, ', '))));
 			versionSelect.innerHTML = '';
 			versions.forEach(function (v) {
 				var label = branchOf(v) == res.current_branch ? v : _('%s (new release branch)').format(v);

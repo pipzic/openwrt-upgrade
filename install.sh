@@ -26,16 +26,16 @@ if [ ! -r /etc/openwrt_release ] || ! command -v apk >/dev/null 2>&1; then
 fi
 # shellcheck source=/dev/null
 . /etc/openwrt_release
-# The feed has one index per release series, such as 25.12.
-SERIES="$(echo "$DISTRIB_RELEASE" | sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')"
-[ -n "$SERIES" ] || {
-	echo "Unsupported OpenWrt release: $DISTRIB_RELEASE." >&2
+# The feed has one index per OpenWrt release, such as 25.12.6: the packages are built for one
+# release and refuse to install on another.
+[ -n "${DISTRIB_RELEASE-}" ] || {
+	echo "Unsupported OpenWrt release." >&2
 	exit 1
 }
-REPO="$FEED/$SERIES/packages.adb"
+REPO="$FEED/$DISTRIB_RELEASE/packages.adb"
 
 uclient-fetch -q -O /dev/null "$REPO" || {
-	echo "No packages for OpenWrt $SERIES." >&2
+	echo "No packages for OpenWrt $DISTRIB_RELEASE." >&2
 	exit 1
 }
 
