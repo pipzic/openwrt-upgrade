@@ -2,7 +2,7 @@
 
 ## 0.7.0-r12 - 2026-12-19
 
-- **One package per OpenWrt release.** A package is built and tested for one release (25.12.0 to 25.12.6). Installed
+- **One package per OpenWrt release.** A package is built and tested for one release (25.12.0 to 25.12.7; 25.12.7 was added on 2026-12-21). Installed
   on any other, `apk add` ends with an error and a one-line message that names both releases. Every release has its
   own feed:
   `https://pipzic.github.io/openwrt-upgrade/<release>/packages.adb`. The old feed `.../25.12/` is gone: **run

@@ -383,7 +383,7 @@ One signed index per OpenWrt release; both packages are architecture independent
 version in every index:
 
 ```text
-<pages>/<release>/packages.adb          signed index, for every release of RELEASES (25.12.0 ... 25.12.6)
+<pages>/<release>/packages.adb          signed index, for every release of RELEASES (25.12.0 ... 25.12.7)
 <pages>/<release>/*.apk                 openwrt-upgrade, luci-app-openwrt-upgrade, built for that release
 <pages>/openwrt-upgrade.pem             the public key
 ```
