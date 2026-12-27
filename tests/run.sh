@@ -175,6 +175,15 @@ if [ -f "$d/owut.old" ]; then
 fi
 case $1 in
 	download)
+		if [ -f "$d/owut.download-err" ]; then
+			# A failed build may leave a partial image behind; the tool must remove it.
+			while [ $# -gt 0 ]; do
+				if [ "$1" = --image ]; then printf 'partial\n' > "$2"; fi
+				shift
+			done
+			cat "$d/owut.download-err"
+			exit 1
+		fi
 		while [ $# -gt 0 ]; do
 			if [ "$1" = --image ]; then
 				if [ -f "$d/owut.image-size" ]; then
@@ -1601,6 +1610,17 @@ ou test-build 25.12.6
 want_rc 3 'test-build refuses an oversized image'
 has_line "$out" 'fits=no' 'test-build fits=no'
 [ ! -e "$OU_IMAGE" ] || fail 'test-build removes an oversized image'
+printf 'ERROR: build failed: 529 server overload, queue contains too many build requests: 201\n' > "$MOCK_DIR/owut.download-err"
+ou test-build 25.12.6
+want_rc 1 'test-build when the image server is overloaded'
+has "$err" 'the image server is overloaded' 'an overloaded image server is named'
+has "$err" 'too many build requests' 'the owut output is still shown'
+printf 'ERROR: the request is invalid\n' > "$MOCK_DIR/owut.download-err"
+ou test-build 25.12.6
+want_rc 1 'test-build when the download fails'
+has "$err" 'firmware download failed' 'another download failure keeps the plain message'
+rm -f "$MOCK_DIR/owut.download-err"
+[ ! -e "$OU_IMAGE" ] || fail 'a failed download leaves no image'
 ou test-build 1.2x
 want_rc 2 'test-build rejects a bad version'
 rm -rf "$root/var/run/openwrt-upgrade/cache"

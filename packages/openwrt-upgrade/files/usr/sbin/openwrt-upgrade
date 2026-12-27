@@ -1311,9 +1311,35 @@ build_image() {
 	# The image lives in RAM: remove it on every failure exit.
 	IMAGE_FILE=$image_file
 	trap 'image_cleanup "$IMAGE_FILE"; lock_release' EXIT
-	owut download --version-to "$version" --image "$image_file" "$@" || die 1 'firmware download failed'
+	owut_download "$version" "$image_file" "$@"
 	[ -s "$image_file" ] || die 1 'firmware was not produced'
 	size_check_image "$image_file"
+}
+
+# owut_download <version> <image file> <owut options>: runs "owut download" with its output shown as it
+# comes (an image server queue can take many minutes) and a copy kept to explain a failure. The image
+# server answers 529 with "server overload, queue contains too many build requests" when it is busy;
+# that is not a fault of the router, so the message says to retry later.
+owut_download() {
+	local version="$1" image_file="$2" log rc
+	shift 2
+	log=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade-owut.XXXXXX") || die 1 'cannot create a temporary file'
+	# fd 3 carries only the exit code out of the pipeline; owut and tee do not get it. "|| r=$?" keeps
+	# set -e from ending the group before the code is written.
+	rc=$({ {
+		r=0
+		owut download --version-to "$version" --image "$image_file" "$@" 2>&1 3>&- || r=$?
+		echo "$r" >&3
+	} | tee "$log" >&2 3>&-; } 3>&1)
+	if [ "$rc" != 0 ]; then
+		if grep -qiE 'overload|too many build requests' "$log"; then
+			rm -f "$log"
+			die 1 'the image server is overloaded and did not build the firmware; try again later'
+		fi
+		rm -f "$log"
+		die 1 'firmware download failed'
+	fi
+	rm -f "$log"
 }
 
 # ---------- commands ----------

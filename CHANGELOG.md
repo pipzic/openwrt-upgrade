@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.1-r13 - 2026-12-28
+
+- `test-build` and `upgrade`: when the image server (ASU) is overloaded (HTTP 529, "queue contains too many build
+  requests"), the error now says so and asks to try again later, instead of only "firmware download failed". The
+  output of `owut download` is still shown as it comes.
+
 ## 0.7.0-r12 - 2026-12-19
 
 - **One package per OpenWrt release.** A package is built and tested for one release (25.12.0 to 25.12.7; 25.12.7 was added on 2026-12-21). Installed
