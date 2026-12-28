@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.2-r14 - 2026-12-28
+
+- After a restore, the packages that were listed by name in the package selection before the upgrade (for example
+  `openwrt-upgrade`, `owut`, or a daemon that a LuCI app depends on) are listed by name again, also when another restored package depends
+  on them. Before, they came back only as dependencies, and removing that package later would have removed them too.
+  Version pins and `kernel` are not touched, packages that are not installed are skipped, and nothing is upgraded.
+
 ## 0.7.1-r13 - 2026-12-28
 
 - `test-build` and `upgrade`: when the image server (ASU) is overloaded (HTTP 529, "queue contains too many build

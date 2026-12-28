@@ -1125,6 +1125,92 @@ no_line "$MOCK_DIR/apk.installed" beta 'package that would upgrade a base packag
 has_line "$MOCK_DIR/apk.installed" alpha 'other packages are installed'
 has "$(cfg warnings)" 'skipped beta' 'skip is a warning'
 
+# explicit names of the previous world come back into the world file
+restore_setup
+printf 'alpha\n' > "$(cfg packages)"
+printf 'alpha\nowut\nlibelf1\nkernel=6.12\nzed=1.2\ngone\nlocked~1.0\n' > "$(cfg world)"
+printf 'owut\nlibelf1\nzed\nlocked\nkernel\n' >> "$MOCK_DIR/apk.installed"
+printf 'alpha\nlocked=1.0\n' > "$root/etc/apk/world"
+ou restore
+want_rc 0 'restore records the explicit names'
+grep '^apk add ' "$MOCK_DIR/apk.calls" > "$MOCK_DIR/adds" || :
+has_line "$MOCK_DIR/adds" 'apk add libelf1 owut zed' 'explicit installed names are added to the world file in one call'
+hasnt "$MOCK_DIR/adds" kernel 'kernel is not added'
+hasnt "$MOCK_DIR/adds" gone 'a package that is not installed is not added'
+hasnt "$MOCK_DIR/adds" '=' 'no version pin is added'
+hasnt "$MOCK_DIR/adds" '~' 'no version pin is added'
+has "$(cfg upgrade.log)" 'recorded in the world file again: libelf1 owut zed' 'the names are logged'
+
+# nothing to add: no apk call for the world
+restore_setup
+printf 'alpha\n' > "$(cfg packages)"
+printf 'alpha\n' > "$(cfg world)"
+printf 'alpha\n' > "$root/etc/apk/world"
+ou restore
+want_rc 0 'restore with nothing to record'
+hasnt "$MOCK_DIR/apk.calls" 'add --simulate libelf1' 'no world call without names'
+grep -c '^apk add --simulate' "$MOCK_DIR/apk.calls" > "$MOCK_DIR/n" || :
+eq "$(cat "$MOCK_DIR/n")" 1 'only the profile package is simulated, none for the world'
+grep -c '^apk add [a-z-]*$' "$MOCK_DIR/apk.calls" > "$MOCK_DIR/n" || :
+eq "$(cat "$MOCK_DIR/n")" 1 'only the profile package is added'
+
+# a regex-special name does not match another world entry
+restore_setup
+printf 'alpha\n' > "$(cfg packages)"
+printf 'alpha\nfoo.bar\n' > "$(cfg world)"
+printf 'foo.bar\n' >> "$MOCK_DIR/apk.installed"
+printf 'alpha\nfooxbar\n' > "$root/etc/apk/world"
+ou restore
+want_rc 0 'restore with a dotted name'
+has "$(cfg upgrade.log)" 'recorded in the world file again: foo.bar' 'a dotted name is matched literally'
+
+# a batch that would upgrade falls back to single names
+restore_setup
+printf 'alpha\n' > "$(cfg packages)"
+printf 'alpha\nlibelf1\nowut\n' > "$(cfg world)"
+printf 'libelf1\nowut\n' >> "$MOCK_DIR/apk.installed"
+printf 'alpha\n' > "$root/etc/apk/world"
+printf 'libelf1\n' > "$MOCK_DIR/apk.upgrading"
+ou restore
+want_rc 0 'restore with a name that would upgrade'
+has "$(cfg warnings)" 'cannot record libelf1' 'the refused name is a warning'
+has "$(cfg upgrade.log)" 'recorded in the world file again: owut' 'the other name is still recorded'
+hasnt "$MOCK_DIR/apk.calls" 'apk add libelf1 owut' 'no batch add after a refused simulate'
+
+# an add that fails is a warning only
+restore_setup
+printf 'alpha\n' > "$(cfg packages)"
+printf 'alpha\nlibelf1\nowut\n' > "$(cfg world)"
+printf 'libelf1\nowut\n' >> "$MOCK_DIR/apk.installed"
+printf 'alpha\n' > "$root/etc/apk/world"
+printf 'libelf1\n' > "$MOCK_DIR/apk.fail-add"
+ou restore
+want_rc 0 'restore with a failing world add'
+has "$(cfg warnings)" 'cannot record libelf1' 'a failed world add is a warning'
+has "$(cfg upgrade.log)" 'recorded in the world file again: owut' 'the other name is recorded after the failure'
+
+# the world step runs before the tool is reinstalled
+restore_setup
+printf 'alpha\n' > "$(cfg packages)"
+printf 'alpha\nlibelf1\n' > "$(cfg world)"
+printf 'libelf1\nopenwrt-upgrade\n' >> "$MOCK_DIR/apk.installed"
+printf 'alpha\n' > "$root/etc/apk/world"
+printf '25.12.5\n' > "$root/usr/share/openwrt-upgrade/release"
+printf "DISTRIB_RELEASE='25.12.6'\n" > "$root/etc/openwrt_release"
+ou restore
+want_rc 0 'restore with the world step and a reinstall'
+eq "$(grep -E '^apk add (libelf1|--force-reinstall)' "$MOCK_DIR/apk.calls" | head -n 1)" 'apk add libelf1' 'the world add comes before the reinstall'
+
+# a retry never touches the world
+restore_setup
+ou restore
+printf 'libelf1\n' >> "$(cfg world)"
+printf 'libelf1\n' >> "$MOCK_DIR/apk.installed"
+: > "$MOCK_DIR/apk.calls"
+ou retry
+want_rc 0 'retry after a restore'
+hasnt "$MOCK_DIR/apk.calls" 'libelf1' 'retry does not record names in the world'
+
 restore_setup
 ou retry
 want_rc 4 'retry outside idle'

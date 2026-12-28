@@ -1871,7 +1871,51 @@ install_missing() {
 		fi
 	done < "$list"
 	rm -f "$list"
-	reinstall_own
+}
+
+# restore_world_names: the restore installs the top-level profile packages, so a package that another
+# one depends on comes back as a dependency only. Every name that was explicit in the pre-upgrade
+# world ($PREVIOUS is rewritten only by finish_restore) is recorded in the world again when it is
+# installed now and missing from it; otherwise removing its dependent would remove it as an orphan.
+# "apk add" without --upgrade only records names of installed packages. It is simulated first, and
+# nothing is added if it would upgrade anything; if the batch is refused, each name is tried alone.
+# Called from the restore only: a later retry must not undo an "apk del" done after it. Pins are stripped, "kernel" is never added.
+restore_world_names() {
+	local cur pkg prev
+	[ -r "$PREVIOUS" ] && [ -r "$WORLD" ] || return 0
+	cur=$(normalize_world)
+	set --
+	prev=$(sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' -e 's/[<>=~].*$//' "$PREVIOUS" | LC_ALL=C sort -u)
+	for pkg in $prev; do
+		[ "$pkg" != kernel ] || continue
+		valid_package "$pkg" || continue
+		if printf '%s\n' "$cur" | grep -Fqx -- "$pkg"; then continue; fi
+		apk info -e "$pkg" > /dev/null 2>&1 || continue
+		set -- "$@" "$pkg"
+	done
+	[ $# -gt 0 ] || return 0
+	if world_add "$@"; then
+		log "recorded in the world file again: $*"
+		return 0
+	fi
+	# The batch failed or would upgrade something: one name must not block the others.
+	for pkg in "$@"; do
+		if world_add "$pkg"; then log "recorded in the world file again: $pkg"; fi
+	done
+}
+
+# world_add <names...>: records installed names in the world file; nothing is added when the
+# simulation fails or would upgrade anything. Warns and returns 1 on a refusal.
+world_add() {
+	local sim msg
+	if ! sim=$(apk add --simulate "$@" 2>&1) || printf '%s\n' "$sim" | grep -Eq '(^|[[:space:]])Upgrading[[:space:]]'; then
+		warn "cannot record $* in the world file: $(printf '%s\n' "$sim" | tail -n 1)"
+		return 1
+	fi
+	if ! msg=$(apk add "$@" 2>&1); then
+		warn "cannot record $* in the world file: $(printf '%s\n' "$msg" | tail -n 1)"
+		return 1
+	fi
 }
 
 # reinstall_own: every release builds the same package version, so after an extroot flash the carried
@@ -1962,6 +2006,8 @@ cmd_restore() {
 	wait_flush
 	rm -f "$ROOT/var/run/openwrt-upgrade.wait"
 	install_missing
+	restore_world_names
+	reinstall_own
 	rc=0
 	run_hooks post-restore all || rc=$?
 	if [ "$rc" = 75 ]; then
@@ -1987,6 +2033,7 @@ cmd_retry() {
 	[ "$rc" = 0 ] || die 75 'an official repository is unavailable'
 	rm -f "$WARNINGS"
 	install_missing
+	reinstall_own
 	if [ -s "$WARNINGS" ]; then write_file "$RESULT" warnings; else write_file "$RESULT" ok; fi
 }
 
