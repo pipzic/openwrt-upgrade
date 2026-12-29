@@ -50,7 +50,7 @@ if [ -f "$d/err.$cmd" ]; then
 fi
 case $cmd in
 	status)
-		printf 'phase=idle\nrelease=25.12.5\nrelease_name=OpenWrt 25.12.5 r1\nboard=example,router\nbaked=2\ncapacity=1000\ncheck_on_open=1\npackages=3\nautosave=1\ntarget_version=\nfrom_release=\nbackup_id=\nresult=ok\nwarnings=2\nfailed_packages=1\nimage_count=3\nreinstall_count=2\nsize_check=0\n'
+		printf 'phase=idle\nrelease=25.12.5\nrelease_name=OpenWrt 25.12.5 r1\nboard=example,router\nbaked=2\ncapacity=1000\ncheck_on_open=1\npackages=3\nautosave=1\ntarget_version=\nfrom_release=\nbackup_id=\nresult=ok\nwarnings=2\nfailed_packages=1\nimage_count=3\nreinstall_count=2\nextroot_saved=no\nextroot_device=/dev/sda1\nextroot_uuid=aaaa-1111\nsize_check=0\n'
 		;;
 	packages) printf 'curl\nhtop\n' ;;
 	hooks) printf 'docker\tbuiltin\tenabled\nextroot\tbuiltin\tdisabled\nmine\tuser\tenabled\nfeeds\tbuiltin\tdeleted\ntweak\toverride\tenabled\n' ;;
@@ -76,7 +76,7 @@ case $cmd in
 		;;
 	check)
 		printf 'current_version=25.12.2\ncurrent_branch=25.12\nlatest_in_branch=25.12.6\nupgrade_available=yes\n'
-		printf 'version=25.12.5\nversion=25.12.6\nversion=26.06.1\ncache=miss\n'
+		printf 'version=25.12.5\nversion=25.12.6\nversion=26.06.1\nextroot_saved=no\nextroot_device=/dev/sda1\nextroot_uuid=aaaa-1111\ncache=miss\n'
 		;;
 	test-build)
 		printf 'some owut output\ncapacity=1000\ncurrent_image=800\nestimate=900\n'
@@ -139,6 +139,9 @@ is .failed_packages 1 'status failed_packages is a number'
 is '.image_count | type' number 'status image_count is a number'
 is '.reinstall_count | type' number 'status reinstall_count is a number'
 is '.size_check | type' boolean 'status size_check is a boolean'
+is .extroot_saved no 'status extroot_saved'
+is .extroot_device /dev/sda1 'status extroot_device'
+is .extroot_uuid aaaa-1111 'status extroot_uuid'
 call packages
 is '.packages | join(",")' curl,htop 'packages'
 call hooks
@@ -417,6 +420,8 @@ is .result.current_version 25.12.2 'check current version'
 is .result.latest_in_branch 25.12.6 'check latest in the branch'
 is .result.upgrade_available yes 'check upgrade available'
 is '.result.versions | join(",")' 25.12.5,25.12.6,26.06.1 'check versions list'
+is .result.extroot_saved no 'check reports extroot_saved'
+is .result.extroot_uuid aaaa-1111 'check reports the extroot uuid'
 is 'has("error")' false 'a good check has no error'
 grep -q '^check$' "$mock/calls" || fail 'check without refresh'
 call check '{"refresh":true}'
@@ -551,6 +556,27 @@ while :; do
 done
 is .error.code failed 'a missing own feed stays a plain failure'
 pass 'feeds_missing refusal'
+
+# the refusal because the extroot would not survive the flash has its own code, with or without the option
+reset
+printf '1\n' > "$mock/rc.upgrade"
+printf "extroot_not_saved: the router runs from the external disk /dev/sda1, but /etc/config/fstab has no /overlay mount for it. Nothing was flashed\n" > "$mock/err.upgrade"
+for args in '{"version":"25.12.6"}' '{"version":"25.12.6","ignore_missing_feeds":true}'; do
+	call upgrade "$args"
+	job5=$(jq -r .job "$out")
+	tries=0
+	while :; do
+		call job_status "{\"job\":\"$job5\"}"
+		[ "$(jq -r .state "$out")" = "done" ] && break
+		tries=$((tries + 1))
+		[ "$tries" -lt 30 ] || fail 'the extroot refusal job did not finish'
+		sleep 1
+	done
+	is .error.code extroot_not_saved 'a lost extroot has its own error code'
+	is .exit 1 'the extroot refusal keeps the exit code 1'
+	is '.error.message | startswith("extroot_not_saved: ")' true 'the extroot refusal message is passed on'
+done
+pass 'extroot_not_saved refusal'
 
 # a dead job process without an exit code
 reset

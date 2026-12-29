@@ -1468,6 +1468,128 @@ feeds_report() {
 	done
 }
 
+# ---------- extroot in the saved settings ----------
+# With extroot the router runs on /overlay from a disk. A flash keeps only the saved settings (the
+# /etc/config files that are visible now, /etc/config/fstab among them). When that fstab has no enabled
+# /overlay mount for the disk, the new system boots on the small internal storage and the extroot is
+# lost (this happens when the overlay was copied to the disk before "uci commit fstab"). So the fstab
+# is compared with the disk that is mounted on /overlay now. No extroot in use: nothing to keep.
+#!NOTE: the mounted device comes from "block info" (MOUNT="/overlay"), not from fstab, because the
+# 10-extroot hook can only see an extroot that fstab already names. Internal storage is skipped:
+# mtd and UBI devices, and the overlay partition that fstools makes on a disk (label rootfs_data).
+EXTROOT_SAVED=yes
+EXTROOT_DEVICE=
+EXTROOT_UUID=
+EXTROOT_LABEL=
+# Set by extroot_check when the check fails: what is wrong, and the section to enable (disabled only).
+EXTROOT_REASON=
+EXTROOT_SECTION=
+
+lc() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# overlay_sections: the fstab sections whose target is /overlay (not necessarily @mount[0]).
+overlay_sections() {
+	uci show fstab 2> /dev/null | sed -n "s/^fstab\.\(.*\)\.target='\/overlay'\$/\1/p"
+}
+
+# extroot_section_state <device> <uuid> <label>: "<state> <section>" for the /overlay sections of fstab.
+# ok: an enabled one names the disk (by uuid, label or device, any of them as block-mount does);
+# disabled: one names it but is switched off; other: /overlay sections exist, none names the disk;
+# none: no /overlay section. The loop reads section names, so nothing here is subject to globbing.
+extroot_section_state() {
+	overlay_sections | {
+		best=none
+		best_sec=
+		while IFS= read -r sec; do
+			[ -n "$sec" ] || continue
+			s_uuid=$(uci -q get "fstab.$sec.uuid" 2> /dev/null) || s_uuid=
+			s_label=$(uci -q get "fstab.$sec.label" 2> /dev/null) || s_label=
+			s_dev=$(uci -q get "fstab.$sec.device" 2> /dev/null) || s_dev=
+			named=0
+			if [ -n "$s_uuid" ] && [ -n "$2" ] && [ "$(lc "$s_uuid")" = "$(lc "$2")" ]; then named=1; fi
+			if [ -n "$s_label" ] && [ -n "$3" ] && [ "$s_label" = "$3" ]; then named=1; fi
+			if [ -n "$s_dev" ]; then
+				if [ "$s_dev" = "$1" ] || [ "$(readlink -f "$s_dev" 2> /dev/null || :)" = "$1" ]; then named=1; fi
+			fi
+			if [ "$named" = 0 ]; then
+				if [ "$best" = none ]; then best=other; fi
+				continue
+			fi
+			en=$(uci -q get "fstab.$sec.enabled" 2> /dev/null) || en=1
+			case $en in
+				0 | no | off | false | disabled)
+					if [ "$best" != ok ]; then best=disabled; best_sec=$sec; fi
+					;;
+				*)
+					best=ok
+					best_sec=$sec
+					;;
+			esac
+		done
+		printf '%s %s\n' "$best" "$best_sec"
+	}
+}
+
+# extroot_check: sets EXTROOT_SAVED to yes or no (and the other EXTROOT_ variables when no).
+extroot_check() {
+	local line state
+	EXTROOT_SAVED=yes
+	EXTROOT_DEVICE=
+	EXTROOT_UUID=
+	EXTROOT_LABEL=
+	EXTROOT_REASON=
+	EXTROOT_SECTION=
+	line=$(block info 2> /dev/null | awk '
+		index($0, "MOUNT=\"/overlay\"") {
+			dev = $1
+			sub(/:$/, "", dev)
+			if (dev ~ /^\/dev\/(mtd|ubi)/) next
+			if (index($0, "LABEL=\"rootfs_data\"")) next
+			print
+			exit
+		}') || line=
+	[ -n "$line" ] || return 0
+	EXTROOT_UUID=$(printf '%s\n' "$line" | sed -n 's/.* UUID="\([^"]*\)".*/\1/p')
+	EXTROOT_LABEL=$(printf '%s\n' "$line" | sed -n 's/.* LABEL="\([^"]*\)".*/\1/p')
+	state=$(extroot_section_state "${line%%:*}" "$EXTROOT_UUID" "$EXTROOT_LABEL")
+	EXTROOT_SECTION=${state#* }
+	case ${state%% *} in
+		ok) EXTROOT_UUID=; EXTROOT_LABEL=; EXTROOT_SECTION=; return 0 ;;
+		disabled) EXTROOT_REASON='the /overlay mount for it in /etc/config/fstab is switched off' ;;
+		other) EXTROOT_REASON='the /overlay mount in /etc/config/fstab names a different disk' ;;
+		*) EXTROOT_REASON='/etc/config/fstab has no /overlay mount for it' ;;
+	esac
+	EXTROOT_SAVED=no
+	EXTROOT_DEVICE=${line%%:*}
+}
+
+# extroot_text: the problem and how to fix it, in one line (extroot_check has said no).
+extroot_text() {
+	local ident fix
+	if [ -n "$EXTROOT_UUID" ]; then
+		ident="uuid='$EXTROOT_UUID'"
+	elif [ -n "$EXTROOT_LABEL" ]; then
+		ident="label='$EXTROOT_LABEL'"
+	else
+		ident="device='$EXTROOT_DEVICE'"
+	fi
+	if [ -n "$EXTROOT_SECTION" ]; then
+		fix="uci set fstab.$EXTROOT_SECTION.enabled='1'; uci commit fstab"
+	else
+		fix="uci add fstab mount; uci set fstab.@mount[-1].$ident; uci set fstab.@mount[-1].target='/overlay'; uci set fstab.@mount[-1].enabled='1'; uci commit fstab"
+	fi
+	printf 'the router runs from the external disk %s, but %s. A flash keeps only the saved settings, so the new system would start without the disk and stay on the small internal storage. In the running system run: %s (or add the mount in LuCI under System, Mount Points), then try again' "$EXTROOT_DEVICE" "$EXTROOT_REASON" "$fix"
+}
+
+# extroot_print: the extroot_saved lines of status, check and test-build.
+extroot_print() {
+	printf 'extroot_saved=%s\n' "$EXTROOT_SAVED"
+	if [ "$EXTROOT_SAVED" = no ]; then
+		printf 'extroot_device=%s\n' "$EXTROOT_DEVICE"
+		printf 'extroot_uuid=%s\n' "$EXTROOT_UUID"
+	fi
+}
+
 # ---------- official feeds only for the image server ----------
 # A stock owut without --repositories-mode (see owut_has_repositories_mode) sends every repository of
 # /etc/apk/repositories.d to the image server, which refuses the build for a third-party one. While
@@ -1645,6 +1767,8 @@ cmd_status() {
 	printf 'check_on_open=%s\n' "$(setting check_on_open 1)"
 	printf 'size_check=%s\n' "$(num_setting size_check 1)"
 	status_counts
+	extroot_check
+	extroot_print
 	printf 'packages=%s\n' "$(if [ -f "$PROFILE" ]; then wc -l < "$PROFILE" | tr -d ' '; else printf 0; fi)"
 	printf 'autosave=%s\n' "$(setting autosave 1)"
 	printf 'target_version=%s\n' "$(cat "$TARGET_FILE" 2>/dev/null || :)"
@@ -1958,6 +2082,10 @@ cmd_check() {
 	fi
 	cat "$tmp"
 	rm -f "$tmp"
+	# Live, never cached: the saved settings can change between two checks.
+	extroot_check
+	extroot_print
+	if [ "$EXTROOT_SAVED" = no ]; then note "extroot_saved=no: $(extroot_text)"; fi
 	printf 'cache=%s\n' "$VERSIONS_STATE"
 }
 
@@ -1976,6 +2104,9 @@ cmd_test_build() {
 	fi
 	image_file=${OU_IMAGE:-/tmp/openwrt-upgrade-firmware.bin}
 	SHOW_SIZES=1
+	extroot_check
+	extroot_print
+	if [ "$EXTROOT_SAVED" = no ]; then note "extroot_saved=no: $(extroot_text); the upgrade would be refused"; fi
 	feeds_report "$version" note
 	if [ "$FEEDS_OWN_MISSING" = 1 ]; then note "$(own_feed_message "$version")"; fi
 	build_image "$version" "$image_file" || rc=$?
@@ -1992,7 +2123,9 @@ cmd_test_build() {
 # upgrade [--ignore-missing-feeds] <version>: flashes the image of that version. It refuses (exit
 # code 1, "feeds_missing:" in the message) while a third-party feed has no packages for the
 # version, because its packages could not be reinstalled after the flash; the option flashes anyway
-# without those feeds. The feed of this project is never skipped.
+# without those feeds. The feed of this project is never skipped. It also refuses (exit code 1,
+# "extroot_not_saved:" in the message) while the disk mounted on /overlay is not named by an enabled
+# /overlay mount in the saved fstab; nothing overrides that, the flash would lose the extroot.
 cmd_upgrade() {
 	local version current backup_id image_file ignore=0 name
 	if [ "${1-}" = --ignore-missing-feeds ]; then
@@ -2005,6 +2138,10 @@ cmd_upgrade() {
 	lock_acquire
 	[ "$(phase)" = idle ] || die 4 'another upgrade is pending'
 	[ -f "$PROFILE" ] || die 1 'package profile does not exist yet'
+	# Before anything is changed: with extroot in use and no matching /overlay mount in the saved
+	# fstab the flash would lose the external overlay. There is no override.
+	extroot_check
+	[ "$EXTROOT_SAVED" = yes ] || die 1 "extroot_not_saved: $(extroot_text). Nothing was flashed"
 	mkdir -p "$CONFIG"
 	: > "$LOG"
 	rm -f "$WARNINGS" "$RESULT" "$PENDING" "$RESTORE_RETRIES"

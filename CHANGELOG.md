@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.6-r18 - 2026-12-29
+
+- `upgrade` now refuses to flash when the router runs on an external disk (extroot) but the saved settings would not
+  mount it again. A flash keeps only the visible `/etc/config` files; if the `fstab` has no enabled `/overlay` mount for
+  the disk (typical when extroot was set up by copying the overlay before `uci commit fstab`), the new system booted on
+  the small internal storage, could not reinstall the packages and lost the extroot (and, for example, Docker). The
+  refusal comes before anything is downloaded or changed: exit code 1, a message starting with `extroot_not_saved:` that
+  names the disk and the `uci` commands that fix it. There is no override. Routers without extroot are not affected.
+- `check`, `test-build` and `status` report `extroot_saved=yes|no` (with `extroot_device=` and `extroot_uuid=` for `no`);
+  `check` and `test-build` also print a warning with the fix.
+- LuCI Status page: a warning next to the Firmware block, and **Upgrade now** stays disabled while the extroot is not
+  saved. rpcd answers the refusal with the error code `extroot_not_saved`.
+- README: the right order of the extroot setup steps and the new check.
+
 ## 0.7.5-r17 - 2026-12-29
 
 - Status page: feeds without packages for a newer release are named in words, one line per release ("These feeds

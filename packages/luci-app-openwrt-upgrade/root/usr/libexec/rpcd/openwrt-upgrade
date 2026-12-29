@@ -192,8 +192,11 @@ method_job_status() {
 	elif job_running "$(cat "$dir/lock" 2> /dev/null || printf lock)"; then
 		state=running
 	else
+		# The job drops its lock a moment before it writes the exit code: look once more before
+		# calling the job vanished.
+		sleep 1
 		state=finished
-		rc=1
+		if [ -s "$dir/exit" ]; then rc=$(cat "$dir/exit"); else rc=1; fi
 	fi
 	code=
 	{ [ -z "$rc" ] || [ "$rc" = 0 ]; } || code=$(code_of "$rc")
@@ -248,6 +251,8 @@ method_job_status() {
 				if (m == "") m = "the operation ended without a message"
 				# The refusal of an upgrade because of a missing third-party feed has its own code.
 				if (code == "failed" && index(m, "feeds_missing: ") == 1) code = "feeds_missing"
+					# So has the refusal because the saved settings would lose the extroot.
+					if (code == "failed" && index(m, "extroot_not_saved: ") == 1) code = "extroot_not_saved"
 				printf ",\"error\":{\"code\":\"%s\",\"message\":\"%s\"}", code, esc(m)
 			}
 			printf "}\n"
@@ -360,7 +365,9 @@ method_test_build() {
 }
 
 # upgrade: refuses by default while a third-party feed has no packages for the version (error code
-# feeds_missing in job_status); ignore_missing_feeds=true flashes without those feeds.
+# feeds_missing in job_status); ignore_missing_feeds=true flashes without those feeds. It is also
+# refused (error code extroot_not_saved) while the extroot would not survive the flash; nothing
+# overrides that.
 method_upgrade() {
 	local args version ignore
 	args=$(cat)

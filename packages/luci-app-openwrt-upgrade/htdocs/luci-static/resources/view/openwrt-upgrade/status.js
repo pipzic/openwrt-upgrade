@@ -75,6 +75,11 @@ return view.extend({
 		// { '25.12.6': [ 'custom.list' ] }. The feed of this project is not among them: its refusal
 		// cannot be overridden and comes back as an error.
 		var missingFeeds = {};
+		// The extroot disk that the saved settings would lose in a flash ('' when all is well); it
+		// comes from the status and from every check or test build. It cannot be overridden.
+		// (Not while an upgrade runs: staging switches the mount off for a moment.)
+		var extrootLost = idle && data.extroot_saved == 'no' ? (data.extroot_device || '?') : '';
+		var extrootBox = E('div', {});
 		// The decisions of the Upgrade dialog; they survive the confirmation dialog that replaces it.
 		var flashWithout = false, reinstallPicked = null;
 		var availableBox = E('div', {});
@@ -95,6 +100,25 @@ return view.extend({
 
 		function feedsFor(version) {
 			return missingFeeds[version] || [];
+		}
+
+		// The warning for an extroot that the saved settings would lose; the upgrade is refused until fixed.
+		function extrootText() {
+			return _('The router runs from the external disk %s, but its saved settings have no enabled /overlay mount for it. After a flash it would start without the disk and stay on the small internal storage, so the upgrade is refused. Add the mount under System, Mount Points (target /overlay, enabled), then check again.').format(extrootLost);
+		}
+
+		function showExtroot() {
+			extrootBox.innerHTML = '';
+			if (extrootLost)
+				extrootBox.appendChild(E('div', { 'class': 'alert-message warning' }, extrootText()));
+		}
+
+		// Takes the extroot state from a result that has it (status, check, test build).
+		function setExtroot(res) {
+			if (res && res.extroot_saved != null) {
+				extrootLost = res.extroot_saved == 'no' ? (res.extroot_device || '?') : '';
+				showExtroot();
+			}
 		}
 
 		function stepList(version) {
@@ -175,6 +199,7 @@ return view.extend({
 			var versions = res.versions || [];
 			var def = versions.length ? defaultVersion(versions, res.current_branch) : '';
 			found = { versions: versions, branch: res.current_branch };
+			setExtroot(res);
 			availableBox.innerHTML = '';
 			if (versions.length) {
 				availableBox.appendChild(E('span', {}, [ _('Available: '), E('strong', {}, def) ]));
@@ -233,6 +258,7 @@ return view.extend({
 		function showTestResult(st) {
 			var r = st.result || {};
 			var fits = r.fits, failed = !!st.error;
+			setExtroot(r);
 			// The test build checked the feeds of its version again.
 			if (r.target_version) {
 				flashWithout = false;
@@ -298,13 +324,16 @@ return view.extend({
 				list.innerHTML = '';
 				stepList(target()).forEach(function (li) { list.appendChild(li); });
 				feedsBox.innerHTML = '';
+				if (extrootLost)
+					feedsBox.appendChild(E('p', { 'class': 'alert-message warning' }, extrootText()));
 				if (feeds.length) {
 					feedsBox.appendChild(E('p', { 'class': 'alert-message warning' },
 						_('These feeds have no packages for OpenWrt %s yet: %s. The upgrade is refused until they have.').format(target(), feeds.join(', '))));
 					feedsBox.appendChild(E('p', {}, E('label', {}, [ ignoreBox, ' ', _('Flash without these feeds') ])));
 				}
 				ignoreBox.checked = feeds.length > 0 && flashWithout;
-				upgradeNow.disabled = feeds.length > 0 && !ignoreBox.checked;
+				// A lost extroot cannot be overridden, unlike a missing feed.
+				upgradeNow.disabled = !!extrootLost || (feeds.length > 0 && !ignoreBox.checked);
 			}
 
 			reinstall.checked = reinstallPicked == null ? !canNewer : reinstallPicked;
@@ -337,6 +366,11 @@ return view.extend({
 						// names, so the next dialog offers the override.
 						flashWithout = false;
 						reinstallPicked = null;
+						var em = st.error.code == 'extroot_not_saved' && /external disk (\S+?),/.exec(st.error.message || '');
+						if (em) {
+							extrootLost = em[1];
+							showExtroot();
+						}
 						var fm = st.error.code == 'feeds_missing' && /feeds in (.+?) have no packages/.exec(st.error.message || '');
 						if (fm)
 							missingFeeds[version] = fm[1].split(', ').filter(function (n) { return n && n != 'openwrt-upgrade.list'; });
@@ -369,6 +403,7 @@ return view.extend({
 		versionSelect.addEventListener('change', renderSteps);
 		setButtons();
 		renderSteps();
+		showExtroot();
 		if (!counts)
 			loadCounts();
 
@@ -438,6 +473,7 @@ return view.extend({
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('Firmware')),
 				E('div', { 'class': 'cbi-section-node' }, rows),
+				extrootBox,
 				E('div', { 'class': 'cbi-section-create ou-actions' }, [ checkBtn, testBtn, upgradeBtn ]),
 				reason
 			]),

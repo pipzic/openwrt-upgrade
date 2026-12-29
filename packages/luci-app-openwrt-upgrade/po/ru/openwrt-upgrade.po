@@ -564,3 +564,6 @@ msgstr "Пакеты этих фидов (%s) нельзя будет переу
 
 msgid "Confirm"
 msgstr "Подтвердить"
+
+msgid "The router runs from the external disk %s, but its saved settings have no enabled /overlay mount for it. After a flash it would start without the disk and stay on the small internal storage, so the upgrade is refused. Add the mount under System, Mount Points (target /overlay, enabled), then check again."
+msgstr "Роутер работает с внешнего диска %s, но в сохранённых настройках нет включённой точки монтирования /overlay для него. После прошивки он запустился бы без диска и остался на маленьком внутреннем накопителе, поэтому обновление отклонено. Добавьте точку монтирования в разделе «Система», «Точки монтирования» (цель /overlay, включена), затем проверьте снова."

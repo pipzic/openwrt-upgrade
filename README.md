@@ -198,7 +198,7 @@ openwrt-upgrade resume | restore | retry | save | detect
 `status` prints `key=value` lines: `phase=`, `release=`, `release_name=` (the full release text), `board=`, `packages=` (the profile),
 `baked=` (packages chosen for the image), `size_check=`, `image_count=` and `reinstall_count=` (packages in the image and packages reinstalled after flashing, from the analysis cache; absent while the cache is cold), `capacity=` (flash capacity in bytes or `unknown`), `check_on_open=`, `autosave=`,
 `target_version=`, `from_release=`, `backup_id=`, `result=`, `warnings=` and `failed_packages=` (packages of the last
-restore that could not be installed; `retry` installs them again).
+restore that could not be installed; `retry` installs them again), and `extroot_saved=` (see "Extroot must be in the saved settings").
 
 Output is `key=value` lines or tab separated values. Exit codes: 0 ok, 1 failure, 2 invalid input,
 3 does not fit (image larger than the flash, or not enough free memory), 4 wrong phase, 75 busy or try later.
@@ -254,7 +254,8 @@ Built-in hooks:
 - `10-extroot` is active when an enabled fstab mount on `/overlay` is mounted (found by `target`, not by
   index). It offers `block-mount`, `kmod-fs-<type>` and, for a USB disk, `kmod-usb-storage` and `kmod-usb3`.
   Before the flash it remembers the UUID and checks the free space; after the flash it prepares the disk
-  (`extroot-stage`) and asks for a reboot; until the disk is mounted it waits (75).
+  (`extroot-stage`) and asks for a reboot; until the disk is mounted it waits (75). Before all of that the
+  tool checks that the extroot survives the flash (see "Extroot must be in the saved settings" below).
 - `20-feeds` saves the `/etc/apk/keys` files that no package owns and the lists
   `/etc/apk/repositories.d/*.list` (except `distfeeds.list`); after the flash it puts them back, replacing
   whole path segments `/<old release>/` and `/<old series>/` in URLs with the new ones. This also moves the feed of
@@ -275,6 +276,31 @@ names each feed (exit code 1, message starting with `feeds_missing:`); try again
 `upgrade --ignore-missing-feeds <version>` is the explicit decision to flash without those feeds (the log gets a
 warning for each). The feed of this project is never skipped: without it the restore could not install the tool and its
 newer packages again, so `upgrade` refuses even with the option (and `test-build` warns loudly).
+
+### Extroot must be in the saved settings
+
+A flash keeps only the saved settings: the `/etc/config` files that are visible while the router runs. With
+extroot those come from the external disk, so the `fstab` that the new system boots with is the one you see now.
+If it has no enabled `/overlay` mount for the disk, the new system starts on the small internal storage, finds
+no room for the packages it reinstalls and the extroot is gone. This happens when extroot is set up in the wrong
+order: the overlay copied to the disk **before** `uci commit fstab`, so the mount section exists only in the
+internal flash overlay. The right order is: format the disk, add the `/overlay` mount section and
+`uci commit fstab`, **then** copy the overlay to the disk (`tar -C /overlay -cvf - . | tar -C /mnt/disk -xf -`) and reboot.
+
+`check`, `test-build`, `status` and `upgrade` therefore look at the disk mounted on `/overlay` now. When it is an
+external disk (not an mtd or UBI device, and not the `rootfs_data` partition that OpenWrt makes itself), the
+visible `fstab` must have an **enabled** mount section with target `/overlay` that names that disk by `uuid`,
+`label` or `device` (the same way `block-mount` finds it; the UUID compare ignores letter case; a section without
+the `enabled` option counts as enabled). With no extroot in use there is nothing to keep and the check passes.
+
+- `check`, `test-build` and `status` print `extroot_saved=yes|no`; for `no` also `extroot_device=` and
+  `extroot_uuid=`. `check` and `test-build` also print a `warning:` line with the fix; they flash nothing.
+- `upgrade` refuses before anything is changed (phase stays `idle`, nothing is downloaded or flashed): exit code 1,
+  message starting with `extroot_not_saved:`, naming the disk and the fix. Example (placeholder values):
+  `extroot_not_saved: the router runs from the external disk /dev/sda1, but /etc/config/fstab has no /overlay mount for it. ... In the running system run: uci add fstab mount; uci set fstab.@mount[-1].uuid='1234-ABCD'; uci set fstab.@mount[-1].target='/overlay'; uci set fstab.@mount[-1].enabled='1'; uci commit fstab (...), then try again. Nothing was flashed`.
+  There is no option to override it: flashing in this state loses the extroot. The same refusal is the rpcd error
+  code `extroot_not_saved`; the Status page shows a warning next to the Firmware block and keeps **Upgrade now**
+  disabled.
 
 `upgrade` prints one line before the flash: the router flashes and reboots (twice when extroot is used), the SSH
 session drops and the package restore continues by itself. Follow it with `openwrt-upgrade log`.
@@ -417,7 +443,7 @@ Russian translation.
 
 The pages talk to the ubus object `openwrt-upgrade`, served by `/usr/libexec/rpcd/openwrt-upgrade`. It only
 adapts the command: it parses the `key=value` and tab separated output into JSON and maps exit codes to
-error codes (2 `invalid`, 75 `busy`, 3 `too_big`, 4 `phase`, anything else `failed`). Methods: `status`,
+error codes (2 `invalid`, 75 `busy`, 3 `too_big`, 4 `phase`, anything else `failed`; a failed `upgrade` whose message starts with `feeds_missing:` or `extroot_not_saved:` gets that name as its code). Methods: `status`,
 `packages`, `hooks`, `hook_get`, `log`, `job_status`, `analyze` (`refresh`: true recomputes), `check` (`refresh`: true asks again), `test_build` (`version`, optional), `package_add`, `package_remove`,
 `image_set`, `packages_apply` (all changes of the Packages page in one call: lists `remove`, `add`, `image_remove` and `image_add`; every name is checked before anything runs, the first failure stops the call), `hook_save`, `hook_delete`, `hook_restore`, `hook_enable`, `upgrade`, `retry`, `resume`. The result of `analyze` also carries `required` (package to reason). `analyze`, `check`, `test_build`, `upgrade` and `retry` run in the background (`check` too, because `owut dump` asks the network and a cold cache can be slow; a cached answer is ready at the first poll; LuCI gives up after
 about 20 seconds); they answer with a job id, and `job_status` reports `running` or `done` with the exit code,

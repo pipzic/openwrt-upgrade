@@ -64,6 +64,8 @@ return baseclass.extend({
 		case 'invalid': return _('Invalid input.') + text;
 		// The upgrade is refused while a third-party feed has no packages for the version.
 		case 'feeds_missing': return (err.message || '').replace(/^feeds_missing:\s*/, '');
+		// The saved settings would not mount the external disk after the flash: the message says how to fix it.
+		case 'extroot_not_saved': return (err.message || '').replace(/^extroot_not_saved:\s*/, '');
 		default:        return (err && (err.message || err.code)) || _('Unknown error');
 		}
 	},

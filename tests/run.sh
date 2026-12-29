@@ -2395,6 +2395,150 @@ ou upgrade 25.12.6
 want_rc 0 'a feed URL without a release is not checked'
 pass 'feeds of the target release'
 
+# ---------- extroot in the saved settings ----------
+
+# extroot_setup: a router that runs on /dev/sda1 (f2fs, uuid u-1) mounted on /overlay. The fstab has
+# an unrelated data mount as @mount[0]; each test adds the /overlay section (or not) as @mount[1].
+extroot_setup() {
+	size_setup
+	cat > "$MOCK_DIR/owut.dump" <<'JSON'
+{"release": {"branch": "25.12", "branches": {"25.12": {"latest": "25.12.6", "versions": ["25.12.5", "25.12.6"]}}}}
+JSON
+	printf '/dev/sda1: UUID="U-1" LABEL="data" TYPE="f2fs" MOUNT="/overlay"\n/dev/sda2: UUID="u-9" TYPE="ext4"\n' > "$MOCK_DIR/block.info"
+	printf "fstab.@mount[0]=mount\nfstab.@mount[0].target='/mnt/data'\nfstab.@mount[0].uuid='u-9'\n" > "$MOCK_DIR/fstab.show"
+	uci_db 'fstab.@mount[0].uuid' u-9
+}
+# extroot_section <options...>: adds @mount[1] with target /overlay and the options (key=value).
+extroot_section() {
+	printf "fstab.@mount[1]=mount\nfstab.@mount[1].target='/overlay'\n" >> "$MOCK_DIR/fstab.show"
+	for kv in "$@"; do uci_db "fstab.@mount[1].${kv%%=*}" "${kv#*=}"; done
+}
+# extroot_refused: the upgrade stops before anything is changed.
+extroot_refused() {
+	rm -f "$MOCK_DIR/owut.log"
+	printf 'old log\n' > "$(cfg upgrade.log)"
+	ou upgrade 25.12.6
+	want_rc 1 "$1 (exit code)"
+	has "$err" 'openwrt-upgrade: extroot_not_saved: the router runs from the external disk /dev/sda1' "$1: the message"
+	has "$err" 'Nothing was flashed' "$1: nothing was flashed is said"
+	eq "$(cat "$(cfg phase)")" idle "$1: the phase stays idle"
+	eq "$(cat "$(cfg upgrade.log)")" 'old log' "$1: the log is untouched"
+	[ ! -e "$(cfg target-version)" ] || fail "$1: the target version must not be written"
+	[ ! -e "$MOCK_DIR/owut.log" ] || fail "$1: owut must not run"
+	[ ! -e "$root/pre-upgrade-ran" ] || fail "$1: no hook runs"
+}
+
+# the home setup: an enabled /overlay mount with the uuid of the disk (any letter case); f2fs
+extroot_setup
+extroot_section uuid=u-1 enabled=1
+ou upgrade 25.12.6
+want_rc 0 'extroot with a matching enabled section'
+eq "$(cat "$(cfg phase)")" prepared 'the upgrade goes on'
+hasnt "$err" extroot_not_saved 'no refusal for a saved extroot'
+ou status
+has_line "$out" 'extroot_saved=yes' 'status: the extroot is saved'
+hasnt "$out" 'extroot_device=' 'status: no device line when fine'
+# no enabled option means enabled (the uci default)
+extroot_setup
+extroot_section uuid=u-1
+ou upgrade 25.12.6
+want_rc 0 'a section without the enabled option counts as enabled'
+# the section is found by label or by device too, wherever it stands in the file
+extroot_setup
+extroot_section label=data
+ou upgrade 25.12.6
+want_rc 0 'the section names the disk by label'
+extroot_setup
+extroot_section device=/dev/sda1 enabled=1
+ou upgrade 25.12.6
+want_rc 0 'the section names the disk by device'
+
+# section missing
+extroot_setup
+extroot_refused 'no /overlay section'
+has "$err" '/etc/config/fstab has no /overlay mount for it' 'missing section: the reason'
+has "$err" "uci set fstab.@mount[-1].uuid='U-1'" 'missing section: the fix names the uuid of the disk'
+has "$err" "uci add fstab mount" 'missing section: the fix adds the mount'
+has "$err" "target='/overlay'" 'missing section: the fix sets the target'
+has "$err" 'uci commit fstab' 'missing section: the fix commits'
+# section disabled
+extroot_setup
+extroot_section uuid=u-1 enabled=0
+extroot_refused 'disabled section'
+has "$err" 'switched off' 'disabled section: the reason'
+has "$err" "uci set fstab.@mount[1].enabled='1'" 'disabled section: the fix enables that section'
+# a second enabled section for the disk wins over a disabled one
+extroot_setup
+extroot_section uuid=u-1 enabled=0
+printf "fstab.@mount[2]=mount\nfstab.@mount[2].target='/overlay'\n" >> "$MOCK_DIR/fstab.show"
+uci_db 'fstab.@mount[2].uuid' u-1
+ou upgrade 25.12.6
+want_rc 0 'an enabled section is found after a disabled one'
+# section for another disk
+extroot_setup
+extroot_section uuid=other-uuid enabled=1
+extroot_refused 'other uuid'
+has "$err" 'names a different disk' 'other uuid: the reason'
+# a section without any identification of a disk
+extroot_setup
+extroot_section enabled=1
+extroot_refused 'section without a disk'
+# a data mount (not /overlay) that names the disk does not count
+extroot_setup
+printf "fstab.@mount[1]=mount\nfstab.@mount[1].target='/mnt/sda1'\n" >> "$MOCK_DIR/fstab.show"
+uci_db 'fstab.@mount[1].uuid' u-1
+extroot_refused 'a data mount of the disk'
+# no uci data at all (no fstab)
+extroot_setup
+: > "$MOCK_DIR/fstab.show"
+extroot_refused 'empty fstab'
+
+# check and test-build only report
+extroot_setup
+ou check
+want_rc 0 'check with an unsaved extroot'
+has_line "$out" 'extroot_saved=no' 'check reports extroot_saved=no'
+has_line "$out" 'extroot_device=/dev/sda1' 'check reports the device'
+has_line "$out" 'extroot_uuid=U-1' 'check reports the uuid'
+has "$err" 'warning: extroot_saved=no: the router runs from the external disk /dev/sda1' 'check warns'
+ou test-build 25.12.6
+want_rc 0 'test-build with an unsaved extroot'
+has_line "$out" 'extroot_saved=no' 'test-build reports extroot_saved=no'
+has "$err" 'warning: extroot_saved=no: the router runs from the external disk /dev/sda1' 'test-build warns'
+has "$err" 'the upgrade would be refused' 'test-build says the upgrade is refused'
+ou status
+has_line "$out" 'extroot_saved=no' 'status reports extroot_saved=no'
+has_line "$out" 'extroot_uuid=U-1' 'status reports the uuid'
+extroot_section uuid=u-1 enabled=1
+ou check
+has_line "$out" 'extroot_saved=yes' 'check: the section is there'
+hasnt "$err" extroot_saved 'check: no warning when fine'
+ou test-build 25.12.6
+has_line "$out" 'extroot_saved=yes' 'test-build: the section is there'
+
+# no extroot in use: nothing to keep, whatever the fstab says
+extroot_setup
+: > "$MOCK_DIR/block.info"
+ou upgrade 25.12.6
+want_rc 0 'no block devices at all'
+for info in '/dev/ubi0_2: UUID="x" TYPE="ubifs" MOUNT="/overlay"' \
+	'/dev/mtdblock6: TYPE="jffs2" MOUNT="/overlay"' \
+	'/dev/sda2: UUID="u-2" LABEL="rootfs_data" TYPE="f2fs" MOUNT="/overlay"' \
+	'/dev/sda1: UUID="u-1" TYPE="f2fs" MOUNT="/mnt/sda1"' \
+	'/dev/sda1: UUID="u-1" TYPE="f2fs"'; do
+	extroot_setup
+	printf '%s\n' "$info" > "$MOCK_DIR/block.info"
+	ou upgrade 25.12.6
+	want_rc 0 "no extroot in use: $info"
+	ou status
+	has_line "$out" 'extroot_saved=yes' "status: nothing to keep: $info"
+done
+extroot_setup
+rm -f "$MOCK_DIR/block.info"
+ou check
+has_line "$out" 'extroot_saved=yes' 'check: nothing to keep without block info'
+pass 'extroot in the saved settings'
+
 # ---------- the firmware profile of the board ----------
 
 # profile_json_setup: the profiles.json of an x86 target (one profile, no supported_devices) and a router target.
