@@ -442,8 +442,8 @@ msgstr "Профиль — список пакетов, установленны
 msgid "The router is flashed and restarts (twice when extroot is used). The SSH session and this page drop, and the package restore continues by itself. The network will be unavailable for a few minutes."
 msgstr "Роутер прошивается и перезагружается (дважды, если используется extroot). SSH-сессия и эта страница отключаются, а восстановление пакетов продолжается само. Сеть будет недоступна несколько минут."
 
-msgid "These feeds have no packages for a newer release yet (release:list): %s"
-msgstr "В этих репозиториях ещё нет пакетов для новой версии (версия:список): %s"
+msgid "These feeds have no packages for OpenWrt %s yet: %s"
+msgstr "В этих фидах ещё нет пакетов для OpenWrt %s: %s"
 
 msgid "The service checks the profile once a minute and saves it only if it has changed."
 msgstr "Служба проверяет профиль раз в минуту и сохраняет его только при изменениях."

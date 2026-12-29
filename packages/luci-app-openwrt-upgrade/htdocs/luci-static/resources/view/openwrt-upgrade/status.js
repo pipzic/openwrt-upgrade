@@ -194,9 +194,17 @@ return view.extend({
 					(missingFeeds[m[1]] = missingFeeds[m[1]] || []).push(m[2]);
 			});
 			// A feed without an index for a newer release: the upgrade to it waits for the feed.
-			if (res.feeds_missing)
+			// One line per release, all feeds named, this project's own included.
+			var missingByRelease = {};
+			String(res.feeds_missing || '').split(',').forEach(function (pair) {
+				var m = /^([^:]+):(.+)$/.exec(pair);
+				if (m)
+					(missingByRelease[m[1]] = missingByRelease[m[1]] || []).push(m[2]);
+			});
+			Object.keys(missingByRelease).forEach(function (rel) {
 				availableBox.appendChild(E('div', { 'class': 'cbi-section-descr' },
-					_('These feeds have no packages for a newer release yet (release:list): %s').format(String(res.feeds_missing).replace(/,/g, ', '))));
+					_('These feeds have no packages for OpenWrt %s yet: %s').format(rel, missingByRelease[rel].join(', '))));
+			});
 			versionSelect.innerHTML = '';
 			versions.forEach(function (v) {
 				var label = branchOf(v) == res.current_branch ? v : _('%s (new release branch)').format(v);

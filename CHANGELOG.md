@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.5-r17 - 2026-12-29
+
+- Status page: feeds without packages for a newer release are named in words, one line per release ("These feeds
+  have no packages for OpenWrt 25.12.8 yet: example.list"), instead of the raw `release:list` pairs.
+
 ## 0.7.4-r16 - 2026-12-29
 
 - Fix: `test-build` and `upgrade` work with the stock `owut` of OpenWrt 25.12.6 (2026.08.30) when a third-party feed
