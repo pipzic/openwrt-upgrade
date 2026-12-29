@@ -1485,7 +1485,9 @@ EXTROOT_LABEL=
 EXTROOT_REASON=
 EXTROOT_SECTION=
 
-lc() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+#!NOTE: ranges, not [:upper:]/[:lower:]: OpenWrt's BusyBox tr is built without character classes.
+# shellcheck disable=SC2018,SC2019  # classes are what BusyBox lacks; uuids, labels and paths are ASCII
+lc() { printf '%s' "$1" | tr 'A-Z' 'a-z'; }
 
 # overlay_sections: the fstab sections whose target is /overlay (not necessarily @mount[0]).
 overlay_sections() {
