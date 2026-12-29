@@ -1286,11 +1286,28 @@ VERSIONS_ERROR=
 # Remembered answer of owut_has_repositories_mode.
 OWUT_REPO_MODE=
 
-# owut_has_repositories_mode: true when this owut knows --repositories-mode (owut 2026.10.25 and
-# newer). The owut of OpenWrt 25.12.0 to 25.12.5 rejects the option as invalid, and it has no
-# repository handling that could need disabling: it never sends third-party repositories to the
-# image server (checked: "owut dump" and "owut check" work in a 25.12.5 rootfs with a third-party feed
-# configured). So the option is passed only when the installed owut lists it in its usage text.
+# owut_has_repositories_mode: true when this owut knows --repositories-mode, so the option is passed
+# only when the installed owut lists it in its usage text.
+#
+# What the stock owut does with the repositories of /etc/apk/repositories.d (read from the sources of
+# efahl/owut as packaged in openwrt/packages utils/owut; the version is the one on the openwrt-25.12
+# branch when the release came out, a later "apk upgrade" may bring a newer one):
+#   owut version            OpenWrt (inferred from commit dates, not verified per release)   third-party repositories
+#   2026.01.13 .. 2026.07.08  25.12.0 - 25.12.5   no repository handling at all: nothing is sent
+#   2026.08.30, 2026.10.20    25.12.6             sent to the image server by check/download;
+#                                                 no option; the uci setting attendedsysupgrade.owut.
+#                                                 repositories_mode only knows append (default) and
+#                                                 replace ("disable" reads every list and still sends it)
+#   2026.10.25 and newer      25.12.7, newer feed --repositories-mode append|replace|disable
+# The image server answers 400 "Repository not allowed" for any repository that is not official, so
+# check and download fail on a 25.12.6 router with a third-party feed (this project's own feed
+# included). "owut install --image <file>" sends nothing to the image server; "owut dump" sends
+# nothing to it either, but on 25.12.6 it fetches the index.json of each third-party repository
+# (an error line for a missing one is harmless: dump keeps going), so it is not hidden.
+# owut reads only /etc/apk/repositories.d/*.list (not /etc/apk/repositories).
+# Without the option the tool shows owut only distfeeds.list while check and download run (see
+# feeds_hide). owut 2026.08.30 reads every regular file of the directory but distfeeds.list; the
+# trigger (feed_urls) looks at *.list files only, as apk does (a stray foo.repo is a rare gap).
 owut_has_repositories_mode() {
 	if [ -z "$OWUT_REPO_MODE" ]; then
 		if owut --help 2>&1 | grep -q -e '--repositories-mode'; then OWUT_REPO_MODE=yes; else OWUT_REPO_MODE=no; fi
@@ -1451,6 +1468,71 @@ feeds_report() {
 	done
 }
 
+# ---------- official feeds only for the image server ----------
+# A stock owut without --repositories-mode (see owut_has_repositories_mode) sends every repository of
+# /etc/apk/repositories.d to the image server, which refuses the build for a third-party one. While
+# "owut check" and "owut download" run, a temporary directory that holds a copy of distfeeds.list
+# only is bind-mounted over that directory. The files themselves are never touched.
+#!NOTE: a bind mount lives in the kernel and not on the flash: a crash or a power loss cannot make
+# the hiding survive a reboot; a SIGKILL leaves it until then (the next run refuses and says how to
+# unmount). While the tool runs, the EXIT trap of build_image undoes it. While it is in place, other
+# programs (apk) see the official feeds only; it lasts one owut call, a download included.
+FEEDS_DIR=$ROOT/etc/apk/repositories.d
+FEEDS_TMP=
+FEEDS_HIDDEN=0
+# 1 once the stuck-unmount message was printed (the EXIT trap calls feeds_unhide again).
+FEEDS_STUCK_SAID=0
+
+# feeds_is_mounted <dir>: true when something is mounted exactly on that path.
+feeds_is_mounted() {
+	awk -v p="$1" '$2 == p { found = 1 } END { exit !found }' "$ROOT/proc/mounts" 2> /dev/null
+}
+
+# feeds_hide: does the bind mount when owut needs it (no --repositories-mode and a third-party list
+# exists); dies when the path already carries a mount or the mount fails.
+feeds_hide() {
+	if owut_has_repositories_mode; then return 0; fi
+	if [ -z "$(feed_urls)" ]; then return 0; fi
+	if feeds_is_mounted "$FEEDS_DIR"; then
+		die 1 "something is already mounted on $FEEDS_DIR (a leftover of an interrupted run?); unmount it (umount $FEEDS_DIR) or reboot, then try again"
+	fi
+	FEEDS_TMP=$(mktemp -d "${TMPDIR:-/tmp}/openwrt-upgrade-feeds.XXXXXX") || die 1 'cannot create a temporary directory'
+	if [ -f "$DISTFEEDS" ] && ! cp "$DISTFEEDS" "$FEEDS_TMP/distfeeds.list"; then
+		rm -rf "$FEEDS_TMP"
+		FEEDS_TMP=
+		die 1 'cannot copy distfeeds.list'
+	fi
+	# The flag goes first: a signal between mount and flag would hide the mount from feeds_unhide.
+	FEEDS_HIDDEN=1
+	if ! mount -o bind "$FEEDS_TMP" "$FEEDS_DIR"; then
+		FEEDS_HIDDEN=0
+		rm -rf "$FEEDS_TMP"
+		FEEDS_TMP=
+		die 1 "cannot hide the third-party feed lists from owut (mount on $FEEDS_DIR failed)"
+	fi
+}
+
+# feeds_unhide: undoes feeds_hide; safe to call at any time and repeatedly. Fails (with a message)
+# only when the mount cannot be removed, even lazily: then the lists stay hidden until a reboot.
+feeds_unhide() {
+	[ "$FEEDS_HIDDEN" = 1 ] || return 0
+	# An unreadable mount table means the state is unknown: try to unmount anyway.
+	if feeds_is_mounted "$FEEDS_DIR" || [ ! -r "$ROOT/proc/mounts" ]; then
+		umount "$FEEDS_DIR" 2> /dev/null || :
+		if feeds_is_mounted "$FEEDS_DIR"; then umount -l "$FEEDS_DIR" 2> /dev/null || :; fi
+		if feeds_is_mounted "$FEEDS_DIR"; then
+			if [ "$FEEDS_STUCK_SAID" = 0 ]; then
+				printf 'openwrt-upgrade: cannot unmount %s: the third-party feed lists stay hidden until you run "umount %s" or reboot\n' "$FEEDS_DIR" "$FEEDS_DIR" >&2
+				FEEDS_STUCK_SAID=1
+			fi
+			return 1
+		fi
+	fi
+	FEEDS_HIDDEN=0
+	rm -rf "$FEEDS_TMP"
+	FEEDS_TMP=
+}
+
 # ---------- build and size check ----------
 # Shared by test-build and upgrade, so the test build is exactly the step the upgrade runs.
 
@@ -1476,38 +1558,47 @@ build_image() {
 	if owut_has_repositories_mode; then set -- "$@" --repositories-mode disable; fi
 	[ -z "$image" ] || set -- "$@" --add "$(printf '%s' "$image" | tr '\n' ' ' | sed 's/ $//')"
 	if [ "$version" = "$current" ]; then set -- "$@" --force; fi
-	owut check "$@" --version-to "$version" || die 1 'owut check failed'
-	image_cleanup "$image_file"
-	# The image lives in RAM: remove it on every failure exit.
+	# The image lives in RAM and the feed lists may be hidden: undo both on every failure exit.
 	IMAGE_FILE=$image_file
-	trap 'image_cleanup "$IMAGE_FILE"; lock_release' EXIT
-	owut_download "$version" "$image_file" "$@"
+	trap 'feeds_unhide || :; image_cleanup "$IMAGE_FILE"; lock_release' EXIT
+	image_cleanup "$image_file"
+	owut_asu 'owut check failed' check "$@" --version-to "$version"
+	owut_asu 'firmware download failed' download --version-to "$version" --image "$image_file" "$@"
 	[ -s "$image_file" ] || die 1 'firmware was not produced'
 	size_check_image "$image_file"
 }
 
-# owut_download <version> <image file> <owut options>: runs "owut download" with its output shown as it
-# comes (an image server queue can take many minutes) and a copy kept to explain a failure. The image
-# server answers 529 with "server overload, queue contains too many build requests" when it is busy;
-# that is not a fault of the router, so the message says to retry later.
-owut_download() {
-	local version="$1" image_file="$2" log rc
-	shift 2
+# owut_asu <failure text> <owut arguments>: runs an owut command that talks to the image server
+# (check, download) with its output shown as it comes (the server queue can take many minutes) and
+# a copy kept to explain a failure; the official feeds only are visible to owut meanwhile (feeds_hide).
+# The image server answers 529 with "server overload, queue contains too many build requests" when it
+# is busy; that is not a fault of the router, so the message says to retry later. Otherwise the error
+# carries the cause from the output: the "not allowed" line (a refused repository), else the first
+# ERROR lines.
+owut_asu() {
+	local what="$1" log rc cause
+	shift
+	feeds_hide
 	log=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade-owut.XXXXXX") || die 1 'cannot create a temporary file'
 	# fd 3 carries only the exit code out of the pipeline; owut and tee do not get it. "|| r=$?" keeps
 	# set -e from ending the group before the code is written.
 	rc=$({ {
 		r=0
-		owut download --version-to "$version" --image "$image_file" "$@" 2>&1 3>&- || r=$?
+		owut "$@" 2>&1 3>&- || r=$?
 		echo "$r" >&3
 	} | tee "$log" >&2 3>&-; } 3>&1)
+	feeds_unhide || { rm -f "$log"; die 1 'the third-party feed lists could not be shown again; see the message above'; }
 	if [ "$rc" != 0 ]; then
 		if grep -qiE 'overload|too many build requests' "$log"; then
 			rm -f "$log"
 			die 1 'the image server is overloaded and did not build the firmware; try again later'
 		fi
+		cause=$(awk '
+			/[Nn]ot allowed/ { if (!na) { na = 1; allowed = $0 } }
+			/ERROR/ && n < 2 { n++; err = err (n > 1 ? "; " : "") $0 }
+			END { print (na ? allowed : err) }' "$log" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
 		rm -f "$log"
-		die 1 'firmware download failed'
+		die 1 "$what${cause:+: $cause}"
 	fi
 	rm -f "$log"
 }

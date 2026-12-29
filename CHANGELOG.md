@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.4-r16 - 2026-12-29
+
+- Fix: `test-build` and `upgrade` work with the stock `owut` of OpenWrt 25.12.6 (2026.08.30) when a third-party feed
+  is configured (this project's own feed included). That `owut` has no `--repositories-mode` and sends every repository
+  of `/etc/apk/repositories.d` to the image server, which answered 400 "Repository not allowed" and the tool only said
+  "firmware download failed". Now, for an `owut` without the option and only when a third-party list exists, a temporary
+  directory with a copy of `distfeeds.list` is bind-mounted over `/etc/apk/repositories.d` for the duration of
+  `owut check` and `owut download` only, and unmounted right after, in the exit trap and on `HUP`/`INT`/`TERM`. The files are never changed and a bind mount does not
+  survive a reboot, so a crash cannot leave the feeds hidden. A mount already on that path is refused with a message.
+  With `--repositories-mode` (2026.10.25 and newer) nothing changes. System utilities are not touched.
+- The error of a failed `owut check` or `owut download` now carries the cause from the `owut` output (the `Repository not
+  allowed: <url>` line of the image server, else the first `ERROR` lines). The output of `owut check` now goes to stderr
+  with the rest of the `owut` output.
+- README: the claim that the stock `owut` of 25.12.0 to 25.12.6 works was wrong for 25.12.6; the `owut` versions of 25.12.x and
+  what each does with third-party repositories are in a table (read from the `owut` sources).
+
 ## 0.7.3-r15 - 2026-12-29
 
 - Packages of the official release image that `profiles.json` does not list (LuCI and its parts, `luci-ssl`,

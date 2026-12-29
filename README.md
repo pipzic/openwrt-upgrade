@@ -332,9 +332,33 @@ release candidates are never offered) and `cache=hit|miss`. The answer is kept i
 (`/var/run/openwrt-upgrade/cache`); `check --refresh` asks again. It needs no lock and works in every phase. It exits with 1 only when
 the release data cannot be read.
 
-Every `owut` call passes `--repositories-mode disable`: third-party feeds usually have no `index.json`,
-which `owut` would need otherwise, and third-party packages are never included in the image (they are reinstalled after
-the flash). If the running image was built with an ASU defaults script (`99-asu-defaults`), the first-boot
+**`owut` and third-party feeds.** The image server builds only from official repositories, and third-party
+packages are never put into the image (they are reinstalled after the flash). What the stock `owut` does with the
+repository lists in `/etc/apk/repositories.d` depends on its version (read from the `owut` sources):
+
+| `owut` | comes with (inferred) | third-party repositories | what the tool does |
+| --- | --- | --- | --- |
+| 2026.01.13 to 2026.07.08 | 25.12.0 to 25.12.5 | not handled, nothing is sent | nothing special |
+| 2026.08.30, 2026.10.20 | 25.12.6 | `check` and `download` send them to the image server, which refuses the build with `Repository not allowed`; no option, and the uci setting `attendedsysupgrade.owut.repositories_mode` has no usable "disable" | while `owut check` and `owut download` run, only `distfeeds.list` is visible to `owut` (below) |
+| 2026.10.25 and newer | 25.12.7, newer feed updates | option `--repositories-mode append\|replace\|disable` | passes `--repositories-mode disable` to every call |
+
+The "comes with" column is inferred from the commit dates of the `owut` versions on the `openwrt-25.12` branch, not checked
+release by release; a later `apk upgrade` can bring a newer `owut`. `owut install --image` and `owut dump` send nothing to
+the image server (on 25.12.6 `owut dump` still fetches the `index.json` of each third-party repository and may print an
+error line for a missing one; the tool does not hide the lists for it). `owut` reads only
+`/etc/apk/repositories.d/*.list`, not `/etc/apk/repositories`.
+
+Without the option, and only when a third-party list exists, the tool bind-mounts a temporary directory that holds a
+copy of `distfeeds.list` over `/etc/apk/repositories.d` for the duration of each `owut check` and `owut download` call
+and unmounts it right after (also on failure, `Ctrl-C` and `TERM`). The list files are never changed, a bind mount does
+not survive a reboot, so a crash or a power loss cannot make the hiding last past the next boot (a `SIGKILL` of the tool
+leaves it until then), and `apk` run at the same time sees the official feeds only. Known limit: the hiding lasts for
+the whole of `owut check` and `owut download`, which can wait many minutes in the image server queue; an `apk` call from
+a shell, LuCI or cron during that time does not see third-party feeds. The tool looks for third-party lists among
+`*.list` files only, as `apk` does. If something is already mounted on that directory the tool refuses with a message. When a build
+fails, the error carries the cause from the `owut` output (for example `Repository not allowed: <url>`).
+Nothing changes the system utilities: the stock `owut` of the release is used as it is. If the running image was built
+with an ASU defaults script (`99-asu-defaults`), the first-boot
 script of this package replaces it.
 
 ## Package analysis

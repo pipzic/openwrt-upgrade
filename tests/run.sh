@@ -173,6 +173,30 @@ if [ "${1-}" = --help ]; then
 	exit 0
 fi
 printf '%s\n' "$*" >> "$d/owut.log"
+# With the file owut.asu the mock sends the repositories it can see to an image server that, like
+# ASU, refuses every non-official one (check and download only), unless --repositories-mode disable
+# is given. What it sees is the bind-mounted source when a bind mount is active.
+if [ -f "$d/owut.asu" ] && { [ "$1" = check ] || [ "$1" = download ]; }; then
+	case " $* " in
+		*' --repositories-mode disable '*) ;;
+		*)
+			dir=$OU_ROOT/etc/apk/repositories.d
+			[ ! -f "$d/bind.active" ] || dir=$(cut -d' ' -f1 "$d/bind.active")
+			echo "$1 saw: $(ls "$dir" | tr '\n' ' ')" >> "$d/owut.seen"
+			for f in "$dir"/*.list; do
+				[ "$(basename "$f")" != distfeeds.list ] || continue
+				url=$(grep '^http' "$f" | head -n 1) || url=
+				[ -n "$url" ] || continue
+				echo "ERROR: build failed: 400 Repository not allowed: $url" >&2
+				exit 1
+			done
+			;;
+	esac
+fi
+if [ -f "$d/owut.term" ] && [ "$1" = check ]; then
+	kill -TERM "$(cat "$OU_ROOT/var/run/openwrt-upgrade.lock/pid")"
+	exit 1
+fi
 if [ -f "$d/owut.old" ]; then
 	for arg in "$@"; do
 		if [ "$arg" = --repositories-mode ]; then
@@ -246,15 +270,35 @@ cat "$MOCK_DIR/block.info" 2> /dev/null
 exit 0
 EOF
 
+# "mount -o bind <src> <dst>" is the feed-list hiding of the tool: the mock records it in
+# bind.active (src and dst), in the mounts file of the test root and in mount.log; with the file
+# bind.fail it fails. The disk mounts below copy MOCK_DISK.
 cat > "$bin/mount" <<'EOF'
 #!/bin/sh
 printf 'mount %s\n' "$*" >> "$MOCK_DIR/mount.log"
+if [ "$1" = -o ] && [ "$2" = bind ]; then
+	[ ! -f "$MOCK_DIR/bind.fail" ] || exit 1
+	printf '%s %s\n' "$3" "$4" > "$MOCK_DIR/bind.active"
+	printf '%s %s none rw,bind 0 0\n' "$3" "$4" >> "$OU_ROOT/proc/mounts"
+	exit 0
+fi
 cp -R "$MOCK_DISK/." "$2/"
 EOF
 
 cat > "$bin/umount" <<'EOF'
 #!/bin/sh
 printf 'umount %s\n' "$*" >> "$MOCK_DIR/mount.log"
+# A bind mount: it goes away unless the file bind.stuck says it is busy (even for -l).
+if [ -f "$MOCK_DIR/bind.active" ]; then
+	for a in "$@"; do last=$a; done
+	if [ "$last" = "$(cut -d' ' -f2 "$MOCK_DIR/bind.active")" ]; then
+		[ ! -f "$MOCK_DIR/bind.stuck" ] || exit 1
+		rm -f "$MOCK_DIR/bind.active"
+		grep -vF " $last none rw,bind" "$OU_ROOT/proc/mounts" > "$OU_ROOT/proc/mounts.new" || :
+		mv "$OU_ROOT/proc/mounts.new" "$OU_ROOT/proc/mounts"
+		exit 0
+	fi
+fi
 rm -rf "$MOCK_DISK_OUT"
 mkdir -p "$MOCK_DISK_OUT"
 cp -R "$1/." "$MOCK_DISK_OUT/"
@@ -2153,6 +2197,119 @@ ou test-build
 want_rc 1 'test-build without a version, owut dump fails'
 has "$err" 'cannot find the latest release of the current branch: ERROR: ubus: Unable to connect' 'test-build shows what owut said'
 pass 'owut options'
+
+# ---------- third-party feeds and the image server (owut without --repositories-mode) ----------
+
+# The stock owut of 25.12.6 sends every repository to the image server, which refuses a third-party one.
+# The tool shows owut distfeeds.list only while check and download run (a bind mount), and undoes it.
+asu_setup() {
+	size_setup
+	: > "$MOCK_DIR/owut.old"
+	: > "$MOCK_DIR/owut.asu"
+	printf 'https://pipzic.example.org/openwrt-upgrade/25.12.5/packages.adb\n' > "$root/etc/apk/repositories.d/openwrt-upgrade.list"
+	printf 'https://pipzic.example.org/openwrt-upgrade/25.12.6/packages.adb\n' > "$MOCK_DIR/wget.ok"
+}
+asu_setup
+repo_src=$(cat "$root/etc/apk/repositories.d/distfeeds.list")
+ou test-build 25.12.6
+want_rc 0 'test-build with a third-party feed and an owut that sends repositories'
+has "$MOCK_DIR/owut.seen" 'check saw: distfeeds.list' 'owut check sees the official list only'
+has "$MOCK_DIR/owut.seen" 'download saw: distfeeds.list' 'owut download sees the official list only'
+hasnt "$MOCK_DIR/owut.seen" 'openwrt-upgrade.list' 'the third-party list is hidden from owut'
+eq "$(grep -c '^mount -o bind' "$MOCK_DIR/mount.log")" 2 'one bind mount per owut call'
+eq "$(grep -c '^umount ' "$MOCK_DIR/mount.log")" 2 'one unmount per owut call'
+[ ! -f "$MOCK_DIR/bind.active" ] || fail 'no bind mount is left after test-build'
+if grep -q 'bind' "$root/proc/mounts"; then fail 'the mounts file shows a leftover mount'; fi
+has_line "$root/etc/apk/repositories.d/openwrt-upgrade.list" 'https://pipzic.example.org/openwrt-upgrade/25.12.5/packages.adb' 'the list file is untouched'
+eq "$(cat "$root/etc/apk/repositories.d/distfeeds.list")" "$repo_src" 'distfeeds.list is untouched'
+ou upgrade 25.12.6
+want_rc 0 'upgrade with a third-party feed and an owut that sends repositories'
+has "$MOCK_DIR/owut.log" 'install --image' 'install is run'
+[ ! -f "$MOCK_DIR/bind.active" ] || fail 'no bind mount is left after upgrade'
+# owut install talks to no image server: the lists are not hidden for it
+eq "$(grep -c '^mount -o bind' "$MOCK_DIR/mount.log")" 4 'upgrade hides the lists for check and download only'
+# failure: the cause is in the error, the mount is undone
+asu_setup
+printf 'ERROR: build failed: 400 Repository not allowed: https://pipzic.example.org/openwrt-upgrade/25.12.7/packages.adb\n' > "$MOCK_DIR/owut.download-err"
+ou test-build 25.12.6
+want_rc 1 'download fails'
+has "$err" 'firmware download failed: ERROR: build failed: 400 Repository not allowed: https://pipzic.example.org/openwrt-upgrade/25.12.7/packages.adb' 'the refused repository is in the error'
+[ ! -f "$MOCK_DIR/bind.active" ] || fail 'no bind mount is left after a failed download'
+# the mount fails
+asu_setup
+: > "$MOCK_DIR/bind.fail"
+ou test-build 25.12.6
+want_rc 1 'mount fails'
+has "$err" 'cannot hide the third-party feed lists from owut' 'a failed mount is an error'
+hasnt "$MOCK_DIR/owut.log" 'check' 'owut is not run when the lists could not be hidden'
+rm -f "$MOCK_DIR/bind.fail"
+# a mount already on the path is refused
+asu_setup
+printf 'tmpfs %s tmpfs rw 0 0\n' "$root/etc/apk/repositories.d" > "$root/proc/mounts"
+ou test-build 25.12.6
+want_rc 1 'a mount is already on the feed directory'
+has "$err" 'already mounted on' 'the refusal says why'
+hasnt "$MOCK_DIR/mount.log" 'bind' 'nothing is mounted over a foreign mount'
+hasnt "$MOCK_DIR/owut.log" 'check' 'owut is not run'
+# an unmount that fails: said clearly (lazy unmount is tried too)
+asu_setup
+: > "$MOCK_DIR/bind.stuck"
+ou test-build 25.12.6
+want_rc 1 'unmount fails'
+has "$err" 'cannot unmount' 'the stuck mount is reported'
+has "$MOCK_DIR/mount.log" 'umount -l' 'a lazy unmount is tried'
+# a stuck unmount is reported once, although the EXIT trap tries again
+eq "$(grep -c 'cannot unmount' "$err")" 1 'the stuck unmount is said once'
+rm -f "$MOCK_DIR/bind.stuck"
+# owut dump (the light check) with a third-party list: it works and nothing is mounted for it
+asu_setup
+cat > "$MOCK_DIR/owut.dump" <<'JSON'
+{"release": {"branch": "25.12", "branches": {"25.12": {"latest": "25.12.6", "versions": ["25.12.5", "25.12.6"]}}}}
+JSON
+ou check
+want_rc 0 'check with a third-party list and the old owut'
+has_line "$out" 'latest_in_branch=25.12.6' 'the light check works with a third-party list'
+[ ! -s "$MOCK_DIR/mount.log" ] || hasnt "$MOCK_DIR/mount.log" 'bind' 'dump hides nothing'
+# a TERM that reaches the tool while owut runs: the exit trap unmounts. The mock owut sends it to the
+# tool (its pid is in the lock) and then fails.
+asu_setup
+: > "$MOCK_DIR/owut.term"
+ou test-build 25.12.6
+want_rc 1 'test-build ends on TERM'
+[ ! -f "$MOCK_DIR/bind.active" ] || fail 'no bind mount is left after a signal'
+if grep -q 'bind' "$root/proc/mounts"; then fail 'the mounts file shows a leftover mount after a signal'; fi
+rm -f "$MOCK_DIR/owut.term"
+# any other exit path of the tool, here a failing download of upgrade
+asu_setup
+printf 'ERROR: boom\n' > "$MOCK_DIR/owut.download-err"
+ou upgrade 25.12.6
+want_rc 1 'upgrade with a failing download'
+[ ! -f "$MOCK_DIR/bind.active" ] || fail 'no bind mount is left after a failed upgrade'
+# a failing hide on upgrade stops it before owut runs
+asu_setup
+: > "$MOCK_DIR/bind.fail"
+ou upgrade 25.12.6
+want_rc 1 'upgrade when the lists cannot be hidden'
+has "$err" 'cannot hide the third-party feed lists' 'upgrade says the hide failed'
+hasnt "$MOCK_DIR/owut.log" 'install' 'nothing is installed'
+[ ! -f "$MOCK_DIR/bind.active" ] || fail 'no bind mount is left after a failed hide'
+rm -f "$MOCK_DIR/bind.fail"
+# with --repositories-mode nothing is hidden
+size_setup
+: > "$MOCK_DIR/owut.asu"
+printf 'https://pipzic.example.org/openwrt-upgrade/25.12.5/packages.adb\n' > "$root/etc/apk/repositories.d/openwrt-upgrade.list"
+printf 'https://pipzic.example.org/openwrt-upgrade/25.12.6/packages.adb\n' > "$MOCK_DIR/wget.ok"
+ou test-build 25.12.6
+want_rc 0 'test-build with --repositories-mode'
+has "$MOCK_DIR/owut.log" 'check --clean-slate' 'check is run'
+[ ! -s "$MOCK_DIR/mount.log" ] || hasnt "$MOCK_DIR/mount.log" 'bind' 'nothing is hidden when owut has the option'
+# without a third-party list nothing is hidden either
+asu_setup
+rm -f "$root/etc/apk/repositories.d/openwrt-upgrade.list"
+ou test-build 25.12.6
+want_rc 0 'test-build without a third-party list'
+[ ! -s "$MOCK_DIR/mount.log" ] || hasnt "$MOCK_DIR/mount.log" 'bind' 'nothing is hidden without a third-party list'
+pass 'owut and third-party feeds'
 
 # ---------- feeds of the target release ----------
 
