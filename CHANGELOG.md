@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.7-r19 - 2026-12-30
+
+- The extroot refusal names the reason more accurately: a switched-off `/overlay` section for another disk (OpenWrt
+  ships such placeholders) now reads "has no /overlay mount for it" instead of "names a different disk".
+
 ## 0.7.6-r18 - 2026-12-29
 
 - `upgrade` now refuses to flash when the router runs on an external disk (extroot) but the saved settings would not

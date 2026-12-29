@@ -6,8 +6,8 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-openwrt-upgrade
 # scripts/build.sh substitutes these two values from versions.env.
-PKG_VERSION:=0.7.6
-PKG_RELEASE:=18
+PKG_VERSION:=0.7.7
+PKG_RELEASE:=19
 # The OpenWrt release this build is for; scripts/build.sh substitutes it (see the core Makefile).
 OU_RELEASE:=unset
 

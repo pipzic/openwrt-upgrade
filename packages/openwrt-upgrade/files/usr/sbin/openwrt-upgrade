@@ -1514,7 +1514,13 @@ extroot_section_state() {
 				if [ "$s_dev" = "$1" ] || [ "$(readlink -f "$s_dev" 2> /dev/null || :)" = "$1" ]; then named=1; fi
 			fi
 			if [ "$named" = 0 ]; then
-				if [ "$best" = none ]; then best=other; fi
+				# Only an enabled section for another disk is "a different disk"; switched-off
+				# placeholders (OpenWrt ships some) leave the reason "no mount for it".
+				o_en=$(uci -q get "fstab.$sec.enabled" 2> /dev/null) || o_en=1
+				case $o_en in
+					0 | no | off | false | disabled) ;;
+					*) if [ "$best" = none ]; then best=other; fi ;;
+				esac
 				continue
 			fi
 			en=$(uci -q get "fstab.$sec.enabled" 2> /dev/null) || en=1

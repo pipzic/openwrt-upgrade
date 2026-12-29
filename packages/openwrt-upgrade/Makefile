@@ -7,8 +7,8 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=openwrt-upgrade
 # scripts/build.sh substitutes these two values from versions.env.
-PKG_VERSION:=0.7.6
-PKG_RELEASE:=18
+PKG_VERSION:=0.7.7
+PKG_RELEASE:=19
 # The OpenWrt release this build is for; scripts/build.sh substitutes it for every release of
 # versions.env. "unset" is never a real release, so an unsubstituted build refuses to install.
 OU_RELEASE:=unset

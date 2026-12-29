@@ -2479,6 +2479,12 @@ extroot_setup
 extroot_section uuid=other-uuid enabled=1
 extroot_refused 'other uuid'
 has "$err" 'names a different disk' 'other uuid: the reason'
+# only a switched-off section for another disk (like the placeholders OpenWrt ships): no enabled mount for it
+extroot_setup
+extroot_section uuid=other-uuid enabled=0
+extroot_refused 'disabled placeholder for another disk'
+has "$err" '/etc/config/fstab has no /overlay mount for it' 'disabled placeholder: the reason'
+hasnt "$err" 'names a different disk' 'disabled placeholder: not called a different disk'
 # a section without any identification of a disk
 extroot_setup
 extroot_section enabled=1
