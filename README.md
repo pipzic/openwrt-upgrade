@@ -52,8 +52,8 @@ apk 3 itself does not abort an installation when a pre-install script fails, so 
 (`apk del` takes them off); a real block would need a version dependency on a base package, which this project
 does not use, because apk would then upgrade base packages after an extroot flash. A separate
 pair of packages (`openwrt-upgrade`, `luci-app-openwrt-upgrade`) is built and tested for every release listed in
-`RELEASES` of [`versions.env`](versions.env): 25.12.0, 25.12.1, 25.12.2, 25.12.3, 25.12.4, 25.12.5 and 25.12.6.
-Each release has its own feed index. When OpenWrt publishes a new 25.12.x, it is added by one word in `RELEASES`.
+`RELEASES` of [`versions.env`](versions.env): see the file for the current list.
+Each release has its own feed index. A new 25.12.x is added to `RELEASES` automatically, see [New releases](#new-releases).
 
 The installer picks the feed of the release the router runs. After you upgrade the router to another release,
 the feed list moves to the new release by itself (the `20-feeds` hook); the new release must already have its
@@ -157,6 +157,28 @@ package shows a locked, ticked switch on the Packages page with the reason as a 
 `openwrt-upgrade image remove` does not make it a package reinstalled after flashing. The packages you chose yourself
 (`image add`) can be switched off again at any time.
 
+**Stock firmware packages.** A release image ships packages that `profiles.json` does not list (LuCI and its parts,
+`luci-ssl`, `luci-app-attendedsysupgrade`, `owut`, on x86 `grub2`). The image server builds only from the list it gets,
+so they used to be reinstalled after the flash. Now the packages of the official image of the target release are
+included in the new image like required packages (reason `stock`: locked and ticked on the Packages page, rows
+`R <name> stock` in `analyze`). The source is the release image manifest of this device,
+`https://downloads.openwrt.org/releases/<version>/targets/<target>/<name>.manifest` (one `name - version` line per
+package): the manifest of the whole target, `openwrt-<version>-<target with - for />.manifest` (for example
+`openwrt-25.12.7-x86-64.manifest`; the official releases have only this one), and only when it is missing
+`<image_prefix>.manifest` of the profile of `profiles.json`. A manifest name is added when it is not in the `profiles.json` closure, is still
+installed (a package you removed is not added back), is offered by an official repository and is not a dependency of
+another such package (the manifest also lists libraries with release specific names, such as `libubox<date>`; they
+come with their packages). The manifest is kept in RAM per release and target. It does not depend on what the
+running image holds, so it also works on a router that this tool flashed before: the `/rom` of that router is the
+image the server built from the reduced request and has no LuCI. The size check counts the stock packages. A
+package that no official repository offers any more (or that comes from a third-party feed) is not added: the image
+server would reject the whole build.
+Only when the manifest cannot be fetched the list of the running image is used instead: its own
+`/rom/etc/apk/world` (else the packages of `/rom/lib/apk/db/installed` that no other package of it depends on; version
+pins and `kernel` are skipped; the packages you chose with `image add` are left out), and a build says so ("the
+official image manifest cannot be fetched; the stock packages are taken from the running image"). Without `/rom` too,
+or without the firmware profile (no network), nothing is added and a build says "stock firmware packages not added".
+
 ## Commands
 
 ```sh
@@ -169,7 +191,7 @@ openwrt-upgrade hook delete|restore <name>      # delete a hook; bring back a de
 openwrt-upgrade hook enable|disable <name>
 openwrt-upgrade check [--refresh]   # light check: is newer firmware available? builds and downloads nothing
 openwrt-upgrade test-build [version] # builds the image and checks size and memory, flashes nothing; default: latest of the current branch
-openwrt-upgrade upgrade <version>   # the same build and size steps as test-build, then flashes
+openwrt-upgrade upgrade [--ignore-missing-feeds] <version>   # the same build and size steps as test-build, then flashes
 openwrt-upgrade resume | restore | retry | save | detect
 ```
 
@@ -245,9 +267,14 @@ Built-in hooks:
 
 Before an upgrade, `check`, `test-build` and `upgrade` look whether the third-party feeds (every list in
 `/etc/apk/repositories.d` except `distfeeds.list`) already have an index for the target release: one download of
-the index with the release moved in the URL. A feed that is not ready is a warning (`feeds_missing=` in the output).
-The feed of this project is different: without it the restore could not install the tool and its newer packages
-again, so `upgrade` refuses and `test-build` warns loudly. Try again when the new release is in the feed.
+the index with the release moved in the URL. A feed that is not ready is reported (`feeds_missing=` in the output of
+`check` and `test-build`, as `release:list` pairs in `check`). `test-build` only reports: it flashes nothing.
+`upgrade` refuses by default while any third-party feed has no index for the target release: the packages of that
+feed could not be reinstalled after the flash, so the services that need them would silently be gone. The refusal
+names each feed (exit code 1, message starting with `feeds_missing:`); try again when the feeds have the release.
+`upgrade --ignore-missing-feeds <version>` is the explicit decision to flash without those feeds (the log gets a
+warning for each). The feed of this project is never skipped: without it the restore could not install the tool and its
+newer packages again, so `upgrade` refuses even with the option (and `test-build` warns loudly).
 
 `upgrade` prints one line before the flash: the router flashes and reboots (twice when extroot is used), the SSH
 session drops and the package restore continues by itself. Follow it with `openwrt-upgrade log`.
@@ -315,7 +342,7 @@ script of this package replaces it.
 `openwrt-upgrade analyze` builds the list the Packages page shows. Rows are tab separated:
 
 ```text
-R  <name>  list|hook:<hook>   (a required package: included in the image because of an image list or a hook)
+R  <name>  list|hook:<hook>|stock   (a required package: included in the image because of an image list, a hook, or because the stock firmware installed it)
 P  <name>  baked|restore  <size>  yes|no (in profile)  official|third-party  <number of dependencies>  <file size>
 D  <top-level package>  <depth>  <dependency>  <size>
 ```
@@ -358,7 +385,7 @@ Russian translation.
 
 | Page | What it does |
 |---|---|
-| Status | the **Firmware** block: `OpenWrt <version>` as installed (no revision, no board), the available version (bold) or "You have the latest version (25.12.6)" (for SNAPSHOT and release candidates: "Updates are not checked for this version"), a version list when several newer versions exist; **Check for updates** (the light check, no build; it also runs when the page opens, see the `check_on_open` setting), **Test build** (builds the image and shows its size, the flash space for the image, whether it fits in flash and the RAM check; the router is not flashed) and **Upgrade…** (a confirmation with the numbered steps below, the chosen version and a "Reinstall the current version" option, a progress window and a reconnect when the router is back). While an upgrade runs a banner names the stage (image ready, waiting for a reboot, reinstalling packages after flashing, stopped with **Resume**); an idle router shows no state line. After an upgrade one line says "Last upgrade: from → to, completed" or "completed with warnings" with a link to the log, and, when packages could not be installed, their number and **Retry failed packages**. The block **Upgrade steps** lists the steps with real numbers (packages included in the image, flash space for the image, enabled hooks, packages reinstalled after flashing; both counts come from the package analysis, through its cache: the image holds the required, chosen and hook packages, and the profile packages that are not in the image are reinstalled). The size step says so when the size check only warns (`size_check 0`) or the flash space is unknown |
+| Status | the **Firmware** block: `OpenWrt <version>` as installed (no revision, no board), the available version (bold) or "You have the latest version (25.12.6)" (for SNAPSHOT and release candidates: "Updates are not checked for this version"), a version list when several newer versions exist; **Check for updates** (the light check, no build; it also runs when the page opens, see the `check_on_open` setting), **Test build** (builds the image and shows its size, the flash space for the image, whether it fits in flash and the RAM check; the router is not flashed) and **Upgrade…** (a confirmation with the numbered steps below, the chosen version and a "Reinstall the current version" option; when the last check or test build found third-party feeds without packages for that version, the dialog names them and keeps **Upgrade now** disabled until you tick **Flash without these feeds**, which opens a confirmation with a warning that the packages of these feeds cannot be reinstalled after the flash; **Cancel** unticks it, **Confirm** keeps it ticked and sends `ignore_missing_feeds`; a progress window and a reconnect when the router is back). While an upgrade runs a banner names the stage (image ready, waiting for a reboot, reinstalling packages after flashing, stopped with **Resume**); an idle router shows no state line. After an upgrade one line says "Last upgrade: from → to, completed" or "completed with warnings" with a link to the log, and, when packages could not be installed, their number and **Retry failed packages**. The block **Upgrade steps** lists the steps with real numbers (packages included in the image, flash space for the image, enabled hooks, packages reinstalled after flashing; both counts come from the package analysis, through its cache: the image holds the required (including stock firmware), chosen and hook packages, and the profile packages that are not in the image are reinstalled). The size step says so when the size check only warns (`size_check 0`) or the flash space is unknown |
 | Packages | the top-level packages of the profile and of the image: source (official or third-party), size with dependencies, in the profile, a switch **Include in image** or reinstall after flashing (off for third-party packages; locked and ticked, with the reason as a tooltip, for required packages), add and remove for the profile, a summary bar of the estimate against the capacity. Rows included in the image use the colour of the positive button of the active theme (read at runtime; a fixed green when it cannot be read). **Show dependencies** (off by default) shows the dependency tree under each row; **Recalculate** recomputes the cached list. Switches, add and remove only change a draft (changed rows are marked with a star); **Save** applies everything in one call and recalculates once, **Reset** drops the draft, and leaving the page with unsaved changes asks for confirmation. This is the only place where the packages for the image are chosen |
 | Hooks | how hooks work (events, exit codes, variables); every hook with its source (built-in, user, built-in modified), an enabled switch that applies at once, its last result, **Edit**, **Delete** and **Reset to default**; **Create hook** opens the editor with a template; deleted built-in hooks are listed in a collapsed section with **Restore** (hooks save and restore component data) |
 | Settings | the UCI options of `/etc/config/openwrt-upgrade` (check for updates when the page opens, autosave, room for the overlay, size check, hook time limit, retry limit, the directories of the external disk) |
@@ -383,7 +410,7 @@ One signed index per OpenWrt release; both packages are architecture independent
 version in every index:
 
 ```text
-<pages>/<release>/packages.adb          signed index, for every release of RELEASES (25.12.0 ... 25.12.7)
+<pages>/<release>/packages.adb          signed index, for every release of RELEASES (see `RELEASES`)
 <pages>/<release>/*.apk                 openwrt-upgrade, luci-app-openwrt-upgrade, built for that release
 <pages>/openwrt-upgrade.pem             the public key
 ```
@@ -413,7 +440,40 @@ and happens in CI only (`scripts/sign-feed.sh`, secret `APK_SIGNING_KEY` in the 
 rootfs container: the package of the release installs from its own feed, reports its release and works with
 the release's stock `owut`. The newest release gets the full set (wrong key, tampered package, the unit tests
 under the release's BusyBox); one more case checks that the package of the oldest release is refused on the newest.
-Only then the feeds of all releases are published to GitHub Pages.
+Only then the feeds of all releases are published to GitHub Pages. If the first deployment fails with "No artifacts
+named github-pages" (a GitHub race), the deploy job waits 30 seconds and tries once more.
+
+### New releases
+
+When OpenWrt publishes a new stable 25.12.N, nobody has to touch the repository. The workflow
+`.github/workflows/new-releases.yml` runs daily (and on demand: Actions, new-releases, Run workflow):
+
+1. `scripts/new-releases.sh` reads the release listing of downloads.openwrt.org. A release is new when it is
+   newer than every release of `RELEASES` (release candidates, snapshots and other series are ignored) and is
+   published completely: the signed `sha256sums` with the x86/64 rootfs archive, the archive itself and the
+   package indexes of the target, its `kmods` directory, `base`, `luci`, `packages`, `routing`, `telephony` and `video`
+   (everything `apk update` in the test rootfs reads). A half-uploaded release
+   waits for the next day. A network error or an unexpected page is an error, never "nothing new".
+2. If there is a new release, the same `build.yml` as for a push runs with the release added to `RELEASES` in the
+   working copy only: `scripts/check.sh`, build, signing (the same secret), the install test of every release, and
+   the full set for the newest release, which is the new one by construction.
+3. Only when all of that has passed, the feed is deployed and then the release is added to `versions.env` on `main`
+   (commit "Packages for OpenWrt 25.12.N" by `github-actions[bot]`; it starts no other workflow, the feed is already
+   live). If `main` moved during the run (someone pushed), the job still commits and then starts a full build of
+   `main` itself, so that the last deployed feed has the new release too. If that last commit fails, the next run finds
+   the release new again and repeats the build and the commit.
+
+When the run fails, nothing is committed or deployed, GitHub emails the owner of the schedule, and the next daily run
+tries again. Open the failed run: a red `build`, `sign` or `test` job for the new release means the new release
+needs a change in this repository (fix it, push; the push build does not know the release yet, so start
+new-releases again or add the word to `RELEASES` by hand); a red `detect` job means downloads.openwrt.org could not
+be read. If the branch is protected, allow `github-actions[bot]` to push `versions.env`, or add the release by hand
+after the green run (`scripts/add-releases.sh versions.env 25.12.N`). GitHub switches scheduled workflows off after
+60 days without repository activity, silently and without an email: if you have seen no run for about two months,
+enable the workflow again in the Actions tab. A scheduled run that waits behind a deployment can be cancelled by a
+newer push build (it shows as cancelled, without an email); the next day's run tries again.
+`tests/releases.sh` tests both scripts against a fake copy of the download server (new release, release
+candidate, half-uploaded release, known release, several new releases, network error).
 
 ## Security
 

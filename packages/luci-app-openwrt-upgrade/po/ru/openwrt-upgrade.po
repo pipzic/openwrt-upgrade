@@ -349,6 +349,9 @@ msgstr "Обязательный"
 msgid "Required by hook %s"
 msgstr "Обязательный пакет для хука %s"
 
+msgid "Stock firmware package: included in the image so it is not reinstalled after flashing"
+msgstr "Пакет штатной прошивки: входит в образ, поэтому после прошивки не переустанавливается"
+
 msgid "Required: listed for inclusion in the image"
 msgstr "Обязательный пакет из списка для включения в образ"
 
@@ -546,3 +549,18 @@ msgstr "Есть несохранённые изменения. Нажмите �
 
 msgid "“Test build” runs only steps 1 and 2. The router is not flashed."
 msgstr "«Пробная сборка» выполняет только этапы 1 и 2. Прошивка роутера не выполняется."
+
+msgid "Flash without these feeds"
+msgstr "Прошить без этих фидов"
+
+msgid "Flash without these feeds?"
+msgstr "Прошить без этих фидов?"
+
+msgid "These feeds have no packages for OpenWrt %s yet: %s. The upgrade is refused until they have."
+msgstr "В этих фидах ещё нет пакетов для OpenWrt %s: %s. Обновление отклонено, пока они не появятся."
+
+msgid "The packages of these feeds (%s) cannot be reinstalled after the flash, and the services that need them will not work until the feeds publish the new release."
+msgstr "Пакеты этих фидов (%s) нельзя будет переустановить после прошивки, а службы, которым они нужны, не будут работать, пока фиды не опубликуют новую версию."
+
+msgid "Confirm"
+msgstr "Подтвердить"

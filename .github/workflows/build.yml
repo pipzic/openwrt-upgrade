@@ -5,6 +5,15 @@ on:
     branches: [main]
     paths-ignore: ['**.md', 'LICENSE', 'NOTICE']
   workflow_dispatch:
+  # Called by new-releases.yml with the releases that OpenWrt has just published: they are built,
+  # signed and tested as if they were in versions.env, and only after the deployment do they go
+  # into versions.env on the default branch (job commit).
+  workflow_call:
+    inputs:
+      add_releases:
+        description: 'Releases to add to RELEASES (space separated); empty: the releases of versions.env'
+        type: string
+        default: ''
 
 permissions: {}
 
@@ -22,6 +31,14 @@ jobs:
       releases: ${{ steps.read.outputs.releases }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Add the new releases
+        if: inputs.add_releases != ''
+        env:
+          ADD_RELEASES: ${{ inputs.add_releases }}
+        # Only in the working copy of this job: the default branch changes after the deployment.
+        run: |
+          # shellcheck disable=SC2086 # a list of release numbers; the script validates each one
+          scripts/add-releases.sh versions.env $ADD_RELEASES
       - id: read
         run: |
           . ./versions.env
@@ -33,6 +50,14 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Add the new releases
+        if: inputs.add_releases != ''
+        env:
+          ADD_RELEASES: ${{ inputs.add_releases }}
+        # Only in the working copy of this job: the default branch changes after the deployment.
+        run: |
+          # shellcheck disable=SC2086 # a list of release numbers; the script validates each one
+          scripts/add-releases.sh versions.env $ADD_RELEASES
       - name: Install the check tools
         run: |
           sudo apt-get update
@@ -48,6 +73,14 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Add the new releases
+        if: inputs.add_releases != ''
+        env:
+          ADD_RELEASES: ${{ inputs.add_releases }}
+        # Only in the working copy of this job: the default branch changes after the deployment.
+        run: |
+          # shellcheck disable=SC2086 # a list of release numbers; the script validates each one
+          scripts/add-releases.sh versions.env $ADD_RELEASES
       - run: docker build --platform linux/amd64 --tag openwrt-upgrade-builder .
       - name: Build packages
         run: |
@@ -71,6 +104,14 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Add the new releases
+        if: inputs.add_releases != ''
+        env:
+          ADD_RELEASES: ${{ inputs.add_releases }}
+        # Only in the working copy of this job: the default branch changes after the deployment.
+        run: |
+          # shellcheck disable=SC2086 # a list of release numbers; the script validates each one
+          scripts/add-releases.sh versions.env $ADD_RELEASES
       - run: docker build --platform linux/amd64 --tag openwrt-upgrade-builder .
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -104,6 +145,14 @@ jobs:
         release: ${{ fromJSON(needs.config.outputs.releases) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Add the new releases
+        if: inputs.add_releases != ''
+        env:
+          ADD_RELEASES: ${{ inputs.add_releases }}
+        # Only in the working copy of this job: the default branch changes after the deployment.
+        run: |
+          # shellcheck disable=SC2086 # a list of release numbers; the script validates each one
+          scripts/add-releases.sh versions.env $ADD_RELEASES
       - run: docker build --platform linux/amd64 --tag openwrt-upgrade-builder .
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -139,3 +188,45 @@ jobs:
       - id: deployment_retry
         if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  # Runs only for new releases (new-releases.yml). The feed is live and every test has passed, so the
+  # default branch now lists the releases. If this job fails, the next daily run finds the releases
+  # new again, builds and deploys them once more and retries the commit. The commit of GITHUB_TOKEN
+  # starts no workflow, so when the default branch moved during the run (a push build of the newer
+  # commit is queued and would deploy a feed without the releases), the job starts a full build of the
+  # default branch itself: workflow_dispatch is the one event that a GITHUB_TOKEN may start.
+  commit:
+    if: inputs.add_releases != '' && github.ref == 'refs/heads/main'
+    needs: deploy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    env:
+      ADD_RELEASES: ${{ inputs.add_releases }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Commit the releases
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          # Start from the current default branch: it may have moved since the run began.
+          git fetch --quiet origin main
+          moved=0
+          [ "$(git rev-parse origin/main)" = "$GITHUB_SHA" ] || moved=1
+          git reset --quiet --hard origin/main
+          # shellcheck disable=SC2086 # a list of release numbers; the script validates each one
+          scripts/add-releases.sh versions.env $ADD_RELEASES
+          if git diff --quiet; then
+            echo 'versions.env already lists the releases'
+            exit 0
+          fi
+          git commit --quiet --all --message "Packages for OpenWrt ${ADD_RELEASES// /, }"
+          # A push that races with another push is refused: the run fails, and the next daily run
+          # starts over (it finds the releases new again).
+          git push origin HEAD:main
+          if [ "$moved" = 1 ]; then
+            echo 'main moved during the run: building it again with the new releases'
+            gh workflow run build.yml --ref main
+          fi

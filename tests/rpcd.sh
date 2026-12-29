@@ -491,6 +491,67 @@ call job_status '{"job":"x;y"}'
 is .error.code invalid 'job id is validated'
 pass 'failing job'
 
+# the refusal because of a missing third-party feed: the flag is passed on, the code is its own
+reset
+call upgrade '{"version":"25.12.6"}'
+tries=0
+job5=$(jq -r .job "$out")
+while :; do
+	call job_status "{\"job\":\"$job5\"}"
+	[ "$(jq -r .state "$out")" = "done" ] && break
+	tries=$((tries + 1))
+	[ "$tries" -lt 30 ] || fail 'the default upgrade job did not finish'
+	sleep 1
+done
+grep -qx 'upgrade 25.12.6' "$mock/calls" || fail 'upgrade does not ignore missing feeds by default'
+reset
+call upgrade '{"version":"25.12.6","ignore_missing_feeds":false}'
+job5=$(jq -r .job "$out")
+sleep 1
+grep -qx 'upgrade 25.12.6' "$mock/calls" || fail 'ignore_missing_feeds=false is the default'
+reset
+call upgrade '{"version":"25.12.6","ignore_missing_feeds":true}'
+job5=$(jq -r .job "$out")
+tries=0
+while :; do
+	call job_status "{\"job\":\"$job5\"}"
+	[ "$(jq -r .state "$out")" = "done" ] && break
+	tries=$((tries + 1))
+	[ "$tries" -lt 30 ] || fail 'the upgrade job with the option did not finish'
+	sleep 1
+done
+grep -qx 'upgrade --ignore-missing-feeds 25.12.6' "$mock/calls" || fail 'ignore_missing_feeds=true is passed to the command'
+call upgrade '{"version":"25.12.6","ignore_missing_feeds":"maybe"}'
+is .error.code invalid 'upgrade rejects a bad ignore_missing_feeds'
+reset
+printf '1\n' > "$mock/rc.upgrade"
+printf 'feeds_missing: the feeds in custom.list have no packages for OpenWrt 25.12.6 yet\n' > "$mock/err.upgrade"
+call upgrade '{"version":"25.12.6"}'
+job5=$(jq -r .job "$out")
+tries=0
+while :; do
+	call job_status "{\"job\":\"$job5\"}"
+	[ "$(jq -r .state "$out")" = "done" ] && break
+	tries=$((tries + 1))
+	[ "$tries" -lt 30 ] || fail 'the refused upgrade job did not finish'
+	sleep 1
+done
+is .error.code feeds_missing 'a missing third-party feed has its own error code'
+is .exit 1 'the refusal keeps the exit code 1'
+printf 'the openwrt-upgrade feed has no packages\n' > "$mock/err.upgrade"
+call upgrade '{"version":"25.12.6"}'
+job5=$(jq -r .job "$out")
+tries=0
+while :; do
+	call job_status "{\"job\":\"$job5\"}"
+	[ "$(jq -r .state "$out")" = "done" ] && break
+	tries=$((tries + 1))
+	[ "$tries" -lt 30 ] || fail 'the own feed refusal job did not finish'
+	sleep 1
+done
+is .error.code failed 'a missing own feed stays a plain failure'
+pass 'feeds_missing refusal'
+
 # a dead job process without an exit code
 reset
 mkdir -p "$test_dir/run/lock" "$test_dir/run/1-2"

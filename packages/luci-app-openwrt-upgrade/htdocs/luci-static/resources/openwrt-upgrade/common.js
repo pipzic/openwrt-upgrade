@@ -49,7 +49,7 @@ return baseclass.extend({
 	hookDelete:    declare('hook_delete', [ 'name' ]),
 	hookRestore:   declare('hook_restore', [ 'name' ]),
 	hookEnable:    declare('hook_enable', [ 'name', 'enabled' ]),
-	upgrade:       declare('upgrade', [ 'version' ]),
+	upgrade:       declare('upgrade', [ 'version', 'ignore_missing_feeds' ]),
 	retry:         declare('retry'),
 	resume:        declare('resume'),
 
@@ -62,6 +62,8 @@ return baseclass.extend({
 		case 'too_big': return _('Not enough space for the image.') + text;
 		case 'phase':   return _('An upgrade is running or waiting for the first boot.') + text;
 		case 'invalid': return _('Invalid input.') + text;
+		// The upgrade is refused while a third-party feed has no packages for the version.
+		case 'feeds_missing': return (err.message || '').replace(/^feeds_missing:\s*/, '');
 		default:        return (err && (err.message || err.code)) || _('Unknown error');
 		}
 	},

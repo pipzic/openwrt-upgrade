@@ -55,6 +55,8 @@ function bakedColors() {
 function requiredText(reason) {
 	if (reason == 'list')
 		return _('Required: listed for inclusion in the image');
+	if (reason == 'stock')
+		return _('Stock firmware package: included in the image so it is not reinstalled after flashing');
 	if (String(reason).indexOf('hook:') == 0)
 		return _('Required by hook %s').format(String(reason).slice(5));
 	return _('Required');

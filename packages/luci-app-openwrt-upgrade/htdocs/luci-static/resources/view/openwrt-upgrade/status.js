@@ -71,6 +71,12 @@ return view.extend({
 
 		// The state of the light check: null until it ran.
 		var found = null;
+		// Third-party feeds without an index for a release, from the last check or test build:
+		// { '25.12.6': [ 'custom.list' ] }. The feed of this project is not among them: its refusal
+		// cannot be overridden and comes back as an error.
+		var missingFeeds = {};
+		// The decisions of the Upgrade dialog; they survive the confirmation dialog that replaces it.
+		var flashWithout = false, reinstallPicked = null;
 		var availableBox = E('div', {});
 		var versionSelect = E('select', { 'class': 'cbi-input-select' });
 		var versionRow = row(_('Upgrade to'), versionSelect);
@@ -85,6 +91,10 @@ return view.extend({
 		// The version the buttons work with: the chosen one, or the current one when nothing is newer.
 		function chosenVersion() {
 			return (found && found.versions.length && versionSelect.value) || current;
+		}
+
+		function feedsFor(version) {
+			return missingFeeds[version] || [];
 		}
 
 		function stepList(version) {
@@ -175,6 +185,14 @@ return view.extend({
 				else
 					availableBox.appendChild(E('span', {}, _('Updates are not checked for this version (%s).').format(current || '?')));
 			}
+			// "release:list" pairs; this project's own feed is left out (its refusal is an error).
+			missingFeeds = {};
+			flashWithout = false;
+			String(res.feeds_missing || '').split(',').forEach(function (pair) {
+				var m = /^([^:]+):(.+)$/.exec(pair);
+				if (m && m[2] != 'openwrt-upgrade.list')
+					(missingFeeds[m[1]] = missingFeeds[m[1]] || []).push(m[2]);
+			});
 			// A feed without an index for a newer release: the upgrade to it waits for the feed.
 			if (res.feeds_missing)
 				availableBox.appendChild(E('div', { 'class': 'cbi-section-descr' },
@@ -207,6 +225,13 @@ return view.extend({
 		function showTestResult(st) {
 			var r = st.result || {};
 			var fits = r.fits, failed = !!st.error;
+			// The test build checked the feeds of its version again.
+			if (r.target_version) {
+				flashWithout = false;
+				missingFeeds[r.target_version] = String(r.feeds_missing || '').split(',').filter(function (n) {
+					return n && n != 'openwrt-upgrade.list';
+				});
+			}
 			var memory = r.ram == 'ok' ? _('enough') : (r.ram == 'unknown' ? _('unknown') : _('not checked'));
 			ui.showModal(_('Test build'), [
 				E('p', {}, failed
@@ -246,49 +271,86 @@ return view.extend({
 
 		function doUpgrade() {
 			var reinstall = E('input', { 'type': 'checkbox' });
+			var ignoreBox = E('input', { 'type': 'checkbox' });
 			var intro = E('p', {});
 			var list = E('ol', { 'class': 'ou-steps' });
+			var feedsBox = E('div', {});
 			var canNewer = !!(found && found.versions.length);
+			var upgradeNow = E('button', { 'class': 'btn cbi-button cbi-button-negative' }, _('Upgrade now'));
 
 			function target() {
 				return reinstall.checked ? current : chosenVersion();
 			}
 
+			// The upgrade is refused while a third-party feed has no packages for the version, unless
+			// the user flashes without those feeds (after the confirmation).
 			function refresh() {
+				var feeds = feedsFor(target());
 				intro.textContent = _('OpenWrt %s will be installed. Here are the steps:').format(target());
 				list.innerHTML = '';
 				stepList(target()).forEach(function (li) { list.appendChild(li); });
+				feedsBox.innerHTML = '';
+				if (feeds.length) {
+					feedsBox.appendChild(E('p', { 'class': 'alert-message warning' },
+						_('These feeds have no packages for OpenWrt %s yet: %s. The upgrade is refused until they have.').format(target(), feeds.join(', '))));
+					feedsBox.appendChild(E('p', {}, E('label', {}, [ ignoreBox, ' ', _('Flash without these feeds') ])));
+				}
+				ignoreBox.checked = feeds.length > 0 && flashWithout;
+				upgradeNow.disabled = feeds.length > 0 && !ignoreBox.checked;
 			}
 
-			reinstall.checked = !canNewer;
+			reinstall.checked = reinstallPicked == null ? !canNewer : reinstallPicked;
 			reinstall.disabled = !canNewer;
-			reinstall.addEventListener('change', refresh);
+			reinstall.addEventListener('change', function () { reinstallPicked = reinstall.checked; flashWithout = false; refresh(); });
+			ignoreBox.addEventListener('change', function () {
+				if (!ignoreBox.checked) {
+					flashWithout = false;
+					return refresh();
+				}
+				// Ticking asks for a confirmation first; the dialog is replaced and opened again after it.
+				ui.showModal(_('Flash without these feeds?'), [
+					E('p', { 'class': 'alert-message warning' },
+						_('The packages of these feeds (%s) cannot be reinstalled after the flash, and the services that need them will not work until the feeds publish the new release.').format(feedsFor(target()).join(', '))),
+					E('div', { 'class': 'right' }, [
+						E('button', { 'class': 'btn', 'click': function () { flashWithout = false; doUpgrade(); } }, _('Cancel')), ' ',
+						E('button', { 'class': 'btn cbi-button cbi-button-negative', 'click': function () { flashWithout = true; doUpgrade(); } }, _('Confirm'))
+					])
+				]);
+			});
 			refresh();
+
+			upgradeNow.addEventListener('click', ui.createHandlerFn(this, function () {
+				var version = target();
+				var ignore = feedsFor(version).length > 0 && flashWithout;
+				var tick = common.showProgress(_('Upgrading'));
+				return common.runJob(common.upgrade(version, ignore), tick).then(function (st) {
+					if (st.error && !st.gone) {
+						// A failed run leaves no decision behind; a refusal for feeds gives the
+						// names, so the next dialog offers the override.
+						flashWithout = false;
+						reinstallPicked = null;
+						var fm = st.error.code == 'feeds_missing' && /feeds in (.+?) have no packages/.exec(st.error.message || '');
+						if (fm)
+							missingFeeds[version] = fm[1].split(', ').filter(function (n) { return n && n != 'openwrt-upgrade.list'; });
+						ui.hideModal();
+						return common.notify(common.errorText(st.error));
+					}
+					// The router reboots at the end: the job vanishes or ends without an error.
+					ui.awaitReconnect();
+				});
+			}));
 
 			ui.showModal(_('Upgrade the router?'), [
 				intro,
 				list,
+				feedsBox,
 				E('p', {}, E('label', {}, [
 					reinstall, ' ',
 					_('Reinstall the current version (%s) instead').format(current || '?')
 				])),
 				E('div', { 'class': 'right' }, [
-					E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')), ' ',
-					E('button', {
-						'class': 'btn cbi-button cbi-button-negative',
-						'click': ui.createHandlerFn(this, function () {
-							var version = target();
-							var tick = common.showProgress(_('Upgrading'));
-							return common.runJob(common.upgrade(version), tick).then(function (st) {
-								if (st.error && !st.gone) {
-									ui.hideModal();
-									return common.notify(common.errorText(st.error));
-								}
-								// The router reboots at the end: the job vanishes or ends without an error.
-								ui.awaitReconnect();
-							});
-						})
-					}, _('Upgrade now'))
+					E('button', { 'class': 'btn', 'click': function () { flashWithout = false; reinstallPicked = null; ui.hideModal(); } }, _('Cancel')), ' ',
+					upgradeNow
 				])
 			]);
 		}

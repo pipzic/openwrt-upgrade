@@ -145,6 +145,14 @@ while [ $# -gt 0 ]; do
 	shift
 done
 printf '%s\n' "$url" >> "$d/wget.log"
+# A manifest answers from wget.manifests/<file name> only (the directory of the test), else it is missing.
+case $url in
+	*.manifest)
+		[ -f "$d/wget.manifests/${url##*/}" ] || exit 1
+		cp "$d/wget.manifests/${url##*/}" "$out"
+		exit 0
+		;;
+esac
 # URLs listed in wget.ok answer with an empty file (a feed index that exists).
 if grep -qxF -- "$url" "$d/wget.ok" 2> /dev/null; then : > "$out"; exit 0; fi
 [ -f "$d/wget.body" ] || exit 1
@@ -307,6 +315,10 @@ new_root() {
 	cp -R "$files/." "$root/"
 	mkdir -p "$root/etc/apk/repositories.d" "$root/etc/apk/keys" "$root/overlay/upper" "$root/proc" "$root/var/run"
 	: > "$root/proc/mounts"
+	# A default manifest without extras: a result from the /rom fallback is not cached, and the
+	# cache tests need a cacheable one. The tests of the fallback remove it.
+	mkdir -p "$MOCK_DIR/wget.manifests"
+	printf 'base-files - 1\nlibc - 1\n' > "$MOCK_DIR/wget.manifests/openwrt-25.12.5-x86-64.manifest"
 	printf 'MemTotal:         496716 kB\nMemAvailable:     292456 kB\n' > "$root/proc/meminfo"
 	: > "$MOCK_DIR/uci.db"
 	: > "$MOCK_DIR/apk.installed"
@@ -382,9 +394,11 @@ for mk in "$project"/packages/*/Makefile; do
 done
 case " $RELEASES " in *" $SDK_RELEASE "*) ;; *) fail 'SDK_RELEASE is not one of RELEASES' ;; esac
 for release in $RELEASES; do
-	case $release in 25.12.[0-9] | 25.12.[0-9][0-9]) ;; *) fail "RELEASES has a strange release: $release" ;; esac
-	has "$project/README.md" "$release" "README lists the supported release $release"
+	case ${release#25.12.} in '' | *[!0-9]*) fail "RELEASES has a strange release: $release" ;; esac
+	case $release in 25.12.*) ;; *) fail "RELEASES has a strange release: $release" ;; esac
 done
+# The README does not list the releases (a bot adds them): it points at versions.env.
+has "$project/README.md" 'RELEASES` of [`versions.env`](versions.env)' 'README points at versions.env for the supported releases'
 has "$project/install.sh" 'REPO="$FEED/$DISTRIB_RELEASE/packages.adb"' 'install.sh uses the feed of the exact release'
 pass 'feed installer and versions'
 
@@ -740,6 +754,230 @@ has_line "$out" htop 'image_packages: a listed package'
 has_line "$out" libelf 'image_packages: the user list'
 hasnt "$out" not-installed-pkg 'image_packages: a package that is not installed'
 pass 'required packages and unticking'
+
+# ---------- stock firmware packages go into the image: the /rom fallback ----------
+
+# These tests have no image manifest (the mock has none), so the stock list comes from /rom, the
+# fallback. The stock image installed luci, luci-app-firewall and htop on purpose, plus its profile packages
+# (base-files, libc, luci-base) and a kernel pin. htop was removed by the user since.
+stock_rom_setup() {
+	graph_setup
+	rm -f "$MOCK_DIR/wget.manifests/openwrt-25.12.5-x86-64.manifest"
+	mkdir -p "$root/rom/etc/apk"
+	printf '# stock\nbase-files\nlibc\nluci-base\nluci\nluci-app-firewall=1.0-r1\nkernel=6.1.1-r1\nhtop>=1.0\n!conflicting-pkg\nnot-valid name\n' > "$root/rom/etc/apk/world"
+	printf 'luci\nluci-app-firewall\n' >> "$MOCK_DIR/apk.installed"
+	printf 'luci-app-firewall policy:\n  1.0-r1:\n    https://downloads.example.org/releases/25.12.6/packages/aarch64_generic/base/packages.adb\n' > "$MOCK_DIR/apk.policy.luci-app-firewall"
+}
+
+stock_rom_setup
+ou analyze
+want_rc 0 'analyze with a stock image list'
+has_line "$out" "$(printf 'R\tluci\tstock')" 'a stock package outside the profile closure is required (stock)'
+has_line "$out" "$(printf 'R\tluci-app-firewall\tstock')" 'a stock package with a version pin is required without the pin'
+has_line "$out" "$(printf 'P\tluci\tbaked\t110\tyes\tofficial\t1\t55')" 'a stock package is baked'
+hasnt "$out" "$(printf 'R\thtop')" 'a stock package that the user removed is not added back'
+hasnt "$out" "$(printf 'R\tkernel')" 'the kernel pin is skipped'
+hasnt "$out" "$(printf 'R\tbase-files')" 'a package of the profile closure is not extra'
+hasnt "$out" "$(printf 'R\tluci-base')" 'a device package of the profile is not extra'
+hasnt "$out" 'conflicting-pkg' 'a conflict entry is skipped'
+core_run image_packages > "$out"
+has_line "$out" luci 'image_packages: a stock package is in the request'
+has_line "$out" luci-app-firewall 'image_packages: a pinned stock package is in the request by name'
+hasnt "$out" 'kernel' 'image_packages: no kernel'
+hasnt "$out" 'htop' 'image_packages: a removed stock package'
+# luci is no longer reinstalled: it is counted in the image (status reads the cache, and a result
+# from the /rom fallback is not cached: a manifest of the same names makes it cacheable)
+ou status
+hasnt "$out" image_count 'status: nothing cached for the /rom fallback'
+mkdir -p "$MOCK_DIR/wget.manifests"
+printf 'base-files - 1\nlibc - 1\nluci-base - 1\nluci - 1\nluci-app-firewall - 1\n' > "$MOCK_DIR/wget.manifests/openwrt-25.12.5-x86-64.manifest"
+ou analyze --refresh
+ou status
+has_line "$out" 'image_count=1' 'status: the stock packages are counted in the image'
+has_line "$out" 'reinstall_count=3' 'status: the stock package is not reinstalled'
+# the first source wins: a package of an image list is reported by the list
+printf 'luci\n' > "$root/usr/share/openwrt-upgrade/image-packages"
+ou analyze
+has_line "$out" "$(printf 'R\tluci\tlist')" 'a package of the list and of the stock image is reported by the list'
+hasnt "$out" "$(printf 'R\tluci\tstock')" 'it is reported once'
+rm -f "$root/usr/share/openwrt-upgrade/image-packages"
+# the cache key includes the stock image list
+ou analyze
+ou analyze
+has_line "$out" 'cache=hit' 'stock: second analyze is a hit'
+printf 'luci-app-firewall\n' >> "$root/rom/etc/apk/world"
+ou analyze
+has_line "$out" 'cache=miss' 'the analysis cache key includes /rom/etc/apk/world'
+# no /rom and no manifest: nothing is added
+rm -rf "$root/rom"
+rm -f "$MOCK_DIR/wget.manifests/openwrt-25.12.5-x86-64.manifest" "$root"/var/run/openwrt-upgrade/cache/manifest.*
+ou analyze
+hasnt "$out" "$(printf 'R\tluci\t')" 'no /rom: no stock packages'
+has "$out" "$(printf 'P\tluci\trestore')" 'no /rom: a profile package is reinstalled as before'
+# without the list the packages of the image database that no other package depends on are used
+stock_rom_setup
+rm -f "$root/rom/etc/apk/world"
+mkdir -p "$root/rom/lib/apk/db"
+printf 'P:base-files\nS:100\n\nP:luci-base\nS:300\nD:base-files\n\nP:luci\nS:5\nD:luci-base>=1.0 !conflicting-pkg\n\nP:luci-app-firewall\nS:50\nD:luci-base\n\n' > "$root/rom/lib/apk/db/installed"
+core_run rom_names > "$out"
+eq "$(cat "$out")" "$(printf 'luci\nluci-app-firewall')" 'rom db fallback: only the packages nobody depends on'
+ou analyze
+has_line "$out" "$(printf 'R\tluci\tstock')" 'rom db fallback: a stock package is required'
+hasnt "$out" "$(printf 'R\tluci-base\t')" 'rom db fallback: a dependency is not listed on its own'
+# the firmware profile is unavailable (no network): nothing is added
+rm -f "$MOCK_DIR/wget.body"
+rm -rf "$root/var/run/openwrt-upgrade"
+ou analyze
+has_line "$out" 'stock_source=image' 'stock extras: offline the profile is unknown'
+hasnt "$out" "$(printf 'R\tluci\tstock')" 'stock extras: nothing is added without the firmware profile'
+pass 'stock firmware packages in the image (/rom fallback)'
+
+# the packages chosen now (UCI image_package) are not stock
+stock_rom_setup
+printf 'libelf1\n' >> "$root/rom/etc/apk/world"
+printf 'libelf1\n' >> "$MOCK_DIR/apk.installed"
+core_run rom_names > "$out"
+has_line "$out" libelf1 'rom world: a package nobody chose now counts as stock'
+uci_db openwrt-upgrade.main.image_package libelf1
+core_run rom_names > "$out"
+hasnt "$out" libelf1 'a package chosen now is not stock'
+has_line "$out" luci 'the factory part stays stock'
+
+# a stock package that no official repository offers is not requested (the image build would fail)
+stock_rom_setup
+printf 'acme-private\n' >> "$root/rom/etc/apk/world"
+printf 'acme-private\n' >> "$MOCK_DIR/apk.installed"
+core_run image_packages > "$out"
+has_line "$out" luci 'official stock package is requested'
+hasnt "$out" acme-private 'a stock package that is not offered is not requested'
+printf 'acme-private policy:\n  1.0-r1:\n    https://elsewhere.example.net/packages.adb\n' > "$MOCK_DIR/apk.policy.acme-private"
+core_run image_packages > "$out"
+hasnt "$out" acme-private 'a stock package from a third-party feed is not requested'
+
+# rom db fallback: a package reached only through a provides name is no leaf
+stock_rom_setup
+rm -f "$root/rom/etc/apk/world"
+mkdir -p "$root/rom/lib/apk/db"
+printf 'P:virt-real\nS:1\np:virtname=1.0 so:libx.so.1=1\n\nP:needs-virt\nS:1\nD:virtname>=1.0\n\nP:needs-so\nS:1\nD:so:libx.so.1 !nothing\n\nP:top\nS:1\nD:needs-virt needs-so\n\n' > "$root/rom/lib/apk/db/installed"
+core_run rom_names > "$out"
+eq "$(cat "$out")" top 'rom db fallback: provides-only dependencies are no leaves'
+
+# extroot: the package database of the running system differs from the one of /rom, the world file
+# of /rom is still the list of the stock image
+stock_rom_setup
+mkdir -p "$root/rom/lib/apk/db"
+printf 'P:only-in-rom\nS:1\n\n' > "$root/rom/lib/apk/db/installed"
+core_run rom_names > "$out"
+has_line "$out" luci 'extroot: the /rom world file is read'
+hasnt "$out" only-in-rom 'extroot: the database of /rom is not used when the world file exists'
+ou analyze --refresh
+has_line "$out" "$(printf 'R\tluci\tstock')" 'extroot: the stock package is required'
+pass 'stock extras: availability, provides, extroot'
+
+# ---------- stock firmware packages from the official image manifest ----------
+
+# stock_mf_setup: a router whose profile closure is base-files, libc, luci-base, with the installed
+# luci, luci-app-firewall and grub2 (all official), the manifest of the release image of this target
+# and a /rom that lacks luci: the image of a router that this tool flashed before.
+stock_mf_setup() {
+	graph_setup
+	printf 'luci\nluci-app-firewall\ngrub2\nhtop\n' >> "$MOCK_DIR/apk.installed"
+	for pkg in luci-app-firewall grub2; do
+		printf '%s policy:\n  1.0-r1:\n    https://downloads.example.org/releases/25.12.6/packages/aarch64_generic/base/packages.adb\n' "$pkg" > "$MOCK_DIR/apk.policy.$pkg"
+	done
+	mkdir -p "$MOCK_DIR/wget.manifests" "$root/rom/etc/apk"
+	printf 'base-files - 1-r1\nkernel - 6.1.1~abc-r1\nlibc - 1.0-r1\nluci-base - 1.0-r1\nluci - 1.0-r1\nluci-app-firewall - 1.0-r1\ngrub2 - 2.12-r1\nlibncurses6 - 1.0-r1\n' > "$MOCK_DIR/wget.manifests/openwrt-25.12.5-x86-64.manifest"
+	printf 'base-files\nlibc\nluci-base\n' > "$root/rom/etc/apk/world"
+}
+
+# A factory router (the /rom of the release image) and a router that this tool flashed (the /rom
+# lacks luci) get the same stock packages: they come from the manifest of the release.
+stock_mf_setup
+ou analyze
+want_rc 0 'analyze with an image manifest'
+has_line "$out" "$(printf 'R\tluci\tstock')" 'manifest: a stock package that the /rom of the flashed router lacks is required'
+has_line "$out" "$(printf 'R\tgrub2\tstock')" 'manifest: another stock package of the image'
+hasnt "$out" "$(printf 'R\tluci-app-firewall')" 'manifest: a package that a stock package pulls in is not requested on its own'
+hasnt "$out" "$(printf 'R\tbase-files')" 'manifest: a package of the profile closure is not extra'
+hasnt "$out" "$(printf 'R\tluci-base')" 'manifest: a device package of the profile is not extra'
+hasnt "$out" "$(printf 'R\tkernel')" 'manifest: no kernel'
+hasnt "$out" "$(printf 'R\thtop')" 'manifest: an installed package that is not in the manifest is not stock'
+hasnt "$out" "$(printf 'R\tlibncurses6')" 'manifest: a package that no official repository offers is not requested'
+has "$MOCK_DIR/wget.log" 'releases/25.12.5/targets/x86/64/openwrt-25.12.5-x86-64.manifest' 'manifest: the manifest of the release is fetched'
+has_line "$out" 'stock_source=defaults' 'manifest: the profile stays the stock set'
+core_run image_packages > "$out"
+has_line "$out" luci 'image_packages: luci is in the request although /rom lacks it'
+# the manifest of the release is fetched once per boot
+ou analyze --refresh
+eq "$(grep -c 'x86-64.manifest$' "$MOCK_DIR/wget.log")" 1 'manifest: kept in RAM, fetched once'
+# a factory router: the /rom has luci too, the result is the same
+printf 'base-files\nlibc\nluci-base\nluci\nluci-app-firewall\ngrub2\n' > "$root/rom/etc/apk/world"
+ou analyze --refresh
+has_line "$out" "$(printf 'R\tluci\tstock')" 'manifest: the same packages on a factory router'
+# a user removal is respected
+printf 'htop\ngrub2\n' > "$MOCK_DIR/apk.installed"
+rm -rf "$root/var/run/openwrt-upgrade"
+ou analyze
+hasnt "$out" "$(printf 'R\tluci')" 'manifest: a package the user removed is not added back'
+has_line "$out" "$(printf 'R\tgrub2\tstock')" 'manifest: the other stock packages stay'
+pass 'stock packages from the manifest'
+
+# the manifest of the target release is the source of an upgrade
+stock_mf_setup
+printf 'base-files - 1\nlibc - 1\nluci-base - 1\nluci - 1\nluci-app-firewall - 1\n' > "$MOCK_DIR/wget.manifests/openwrt-25.12.6-x86-64.manifest"
+ou upgrade 25.12.6
+want_rc 0 'upgrade with the manifest of the target release'
+has "$MOCK_DIR/wget.log" 'releases/25.12.6/targets/x86/64/openwrt-25.12.6-x86-64.manifest' 'upgrade: the manifest of the target release is fetched'
+has "$MOCK_DIR/owut.log" 'luci' 'upgrade: a stock package of the target release is in the image'
+hasnt "$MOCK_DIR/owut.log" 'grub2' 'upgrade: a package that the target release image lacks is not added'
+hasnt "$err" 'manifest cannot be fetched' 'upgrade: no fallback note with a manifest'
+
+# no manifest: /rom is the fallback, with a note on a build
+stock_mf_setup
+rm -f "$MOCK_DIR/wget.manifests/openwrt-25.12.5-x86-64.manifest"
+printf 'base-files\nlibc\nluci-base\nluci\nluci-app-firewall\n' > "$root/rom/etc/apk/world"
+ou analyze
+has_line "$out" "$(printf 'R\tluci\tstock')" 'no manifest: the /rom list is used'
+has_line "$out" "$(printf 'R\tluci-app-firewall\tstock')" 'no manifest: every name of the /rom list is used'
+hasnt "$out" "$(printf 'R\tgrub2')" 'no manifest: grub2 is not in the /rom list'
+# the degraded result is not cached: the manifest that appears later is used by the next call
+ou analyze
+has_line "$out" 'cache=miss' 'no manifest: the degraded analysis is not cached'
+printf 'base-files - 1\nlibc - 1\nluci-base - 1\nluci - 1\nluci-app-firewall - 1\ngrub2 - 1\n' > "$MOCK_DIR/wget.manifests/openwrt-25.12.5-x86-64.manifest"
+ou analyze
+has_line "$out" 'cache=miss' 'manifest back: the next analyze recomputes'
+has_line "$out" "$(printf 'R\tgrub2\tstock')" 'manifest back: the manifest is used'
+rm -f "$MOCK_DIR/wget.manifests/openwrt-25.12.5-x86-64.manifest" "$root"/var/run/openwrt-upgrade/cache/manifest.*
+rm -rf "$root/rom"
+ou analyze --refresh
+hasnt "$out" "$(printf 'R\tluci\t')" 'no manifest and no /rom: nothing is added'
+ou test-build 25.12.5
+has "$err" 'stock firmware packages not added: the official image manifest cannot be fetched' 'no manifest and no /rom: said on a build'
+
+# x86 generic: profile "generic", manifest of the target with grub2; the manifest of the target is the one
+stock_mf_setup
+printf '{"release":{"version":"25.12.5","target":"x86/64"},"board_name":"qemu-standard-pc-q35"}\n' > "$MOCK_DIR/ubus.board"
+printf '{"default_packages":["base-files","libc"],"profiles":{"generic":{"device_packages":["luci-base"],"image_prefix":"openwrt-25.12.5-x86-64-generic","supported_devices":[]}}}\n' > "$MOCK_DIR/wget.body"
+ou analyze
+want_rc 0 'analyze on x86 with a manifest'
+has_line "$out" "$(printf 'R\tgrub2\tstock')" 'x86: grub2 of the image manifest is required'
+has_line "$out" "$(printf 'R\tluci\tstock')" 'x86: luci of the image manifest is required'
+has "$MOCK_DIR/wget.log" 'releases/25.12.5/targets/x86/64/openwrt-25.12.5-x86-64.manifest' 'x86: the manifest of the target is fetched'
+hasnt "$MOCK_DIR/wget.log" 'x86-64-generic.manifest' 'x86: no manifest of the profile is requested when the target one exists'
+# no manifest of the target: the manifest of the profile is the fallback
+mv "$MOCK_DIR/wget.manifests/openwrt-25.12.5-x86-64.manifest" "$MOCK_DIR/wget.manifests/target.save"
+printf 'base-files - 1\nluci-base - 1\nluci - 1\nluci-app-firewall - 1\n' > "$MOCK_DIR/wget.manifests/openwrt-25.12.5-x86-64-generic.manifest"
+rm -rf "$root/var/run/openwrt-upgrade"
+ou analyze
+hasnt "$out" "$(printf 'R\tgrub2')" 'x86: the manifest of the profile is the fallback'
+has_line "$out" "$(printf 'R\tluci\tstock')" 'x86: luci from the manifest of the profile'
+# an error page is no manifest
+printf '<html>404</html>\n' > "$MOCK_DIR/wget.manifests/openwrt-25.12.5-x86-64-generic.manifest"
+mv "$MOCK_DIR/wget.manifests/target.save" "$MOCK_DIR/wget.manifests/openwrt-25.12.5-x86-64.manifest"
+rm -rf "$root/var/run/openwrt-upgrade"
+ou analyze
+has_line "$out" "$(printf 'R\tgrub2\tstock')" 'x86: an error page is no manifest'
+pass 'stock packages: manifest of the target, profile and fallback'
 
 # ---------- the profile follows the stock rule ----------
 
@@ -1607,6 +1845,20 @@ has_line "$out" 'capacity=unknown' 'analyze with unknown storage'
 has_line "$out" 'fits=unknown' 'analyze fits unknown'
 pass 'size estimate'
 
+# the size estimate counts them: the stock package stays in the image and is not subtracted
+stock_rom_setup
+ubi_fixture
+printf '40000000\n' > "$root/sys/class/ubi/ubi0_1/data_bytes"
+mkdir -p "$root/rom/lib/apk/db"
+printf 'P:luci\nS:5\n\nP:luci-app-firewall\nS:50\n\n' > "$root/rom/lib/apk/db/installed"
+printf 'luci\nluci-app-firewall\n' > "$root/rom/etc/apk/world"
+ou analyze --refresh
+has_line "$out" 'estimate=44444160' 'size: stock packages stay in the image estimate'
+printf 'base-files\n' > "$root/rom/etc/apk/world"
+ou analyze --refresh
+has_line "$out" 'estimate=44444105' 'size: without stock extras the profile package leaves the image'
+pass 'stock firmware packages in the size estimate'
+
 # exact check after the download
 size_setup() {
 	new_root
@@ -1928,10 +2180,29 @@ ou test-build 25.12.6
 want_rc 0 'test-build with a feed missing'
 has "$err" 'the feed in other.list has no packages for OpenWrt 25.12.6' 'test-build warns about another feed'
 has_line "$out" 'feeds_missing=other.list' 'test-build reports the missing feed'
+# a missing third-party feed refuses the upgrade by default, before anything is built
+rm -f "$MOCK_DIR/owut.log"
 ou upgrade 25.12.6
-want_rc 0 'upgrade with another feed missing'
+want_rc 1 'upgrade refused with another feed missing'
+has "$err" 'feeds_missing: the feeds in other.list have no packages for OpenWrt 25.12.6' 'the refusal names the feed and the release'
+has "$err" '--ignore-missing-feeds' 'the refusal names the option'
+eq "$(cat "$(cfg phase)")" idle 'the refusal leaves the phase idle'
+[ ! -e "$(cfg warnings)" ] || fail 'the refusal writes no warning'
+[ ! -e "$MOCK_DIR/owut.log" ] || hasnt "$MOCK_DIR/owut.log" download 'nothing is downloaded when a feed is missing'
+# every missing feed is named
+printf 'https://feeds2.example.org/25.12.5/packages.adb\n' > "$root/etc/apk/repositories.d/third.list"
+ou upgrade 25.12.6
+want_rc 1 'upgrade refused with two feeds missing'
+has "$err" 'the feeds in other.list, third.list have no packages' 'the refusal names every feed'
+rm -f "$root/etc/apk/repositories.d/third.list"
+# the option proceeds for the other feeds and keeps the warning
+ou upgrade --ignore-missing-feeds 25.12.6
+want_rc 0 'upgrade with another feed missing and the option'
 has "$(cfg warnings)" 'the feed in other.list has no packages for OpenWrt 25.12.6' 'upgrade keeps a warning about another feed'
-eq "$(cat "$(cfg phase)")" prepared 'a missing third-party feed does not stop the upgrade'
+eq "$(cat "$(cfg phase)")" prepared 'the option flashes without the missing feed'
+ou upgrade --ignore-missing-feeds
+want_rc 2 'the option needs a version'
+has "$err" 'usage: openwrt-upgrade upgrade [--ignore-missing-feeds] <version>' 'upgrade usage'
 # the own feed missing: refused before anything is built
 feeds_setup
 printf 'https://feeds.example.org/25.12.6/packages.adb\n' > "$MOCK_DIR/wget.ok"
@@ -1940,6 +2211,16 @@ want_rc 1 'upgrade refused without the own feed'
 has "$err" 'the openwrt-upgrade feed (openwrt-upgrade.list) has no packages for OpenWrt 25.12.6 yet' 'refusal names the feed and the release'
 eq "$(cat "$(cfg phase)")" idle 'the refusal leaves the phase idle'
 hasnt "$MOCK_DIR/owut.log" download 'nothing is downloaded when the own feed is missing'
+# the option does not skip this project's own feed
+ou upgrade --ignore-missing-feeds 25.12.6
+want_rc 1 'the option does not skip the own feed'
+has "$err" 'the openwrt-upgrade feed (openwrt-upgrade.list) has no packages for OpenWrt 25.12.6 yet' 'the own feed is still named'
+hasnt "$err" 'feeds_missing:' 'the own feed refusal is not the other-feeds refusal'
+printf '' > "$MOCK_DIR/wget.ok"
+ou upgrade --ignore-missing-feeds 25.12.6
+want_rc 1 'own and other feeds missing with the option'
+has "$err" 'the openwrt-upgrade feed' 'the own feed wins'
+eq "$(cat "$(cfg phase)")" idle 'still idle'
 ou test-build 25.12.6
 want_rc 0 'test-build only warns about the own feed'
 has "$err" 'the openwrt-upgrade feed (openwrt-upgrade.list) has no packages' 'test-build warns about the own feed'
@@ -2038,6 +2319,26 @@ has "$err" 'firmware profile could not be detected: no firmware profile of the r
 pass 'firmware profile of the board'
 
 # ---------- first boot ----------
+
+# the stock extras are in the image of the upgrade
+stock_rom_setup
+profile_ready
+ou upgrade 25.12.6
+want_rc 0 'upgrade with stock packages'
+has "$MOCK_DIR/owut.log" 'luci' 'upgrade: the stock package is in the image'
+# no firmware profile: the run says that the stock packages are missing
+stock_rom_setup
+profile_ready
+rm -f "$MOCK_DIR/wget.body"
+ou test-build 25.12.6
+has "$err" 'stock firmware packages not added' 'test-build: no profile is reported'
+# a profile but no image manifest: the /rom list is used and the run says so
+stock_rom_setup
+profile_ready
+ou test-build 25.12.6
+want_rc 0 'test-build without a manifest'
+has "$err" 'the official image manifest cannot be fetched; the stock packages are taken from the running image' 'test-build: the /rom fallback is reported'
+has "$MOCK_DIR/owut.log" 'luci' 'test-build: the /rom list is in the image'
 
 fb_setup() {
 	new_root

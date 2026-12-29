@@ -1,0 +1,44 @@
+name: new-releases
+
+# Builds, tests and publishes the packages for a new OpenWrt 25.12.x release without a manual change:
+# scripts/new-releases.sh finds the releases that are published completely, build.yml builds, signs and
+# tests them with the releases of versions.env, deploys the feed and then adds them to versions.env.
+# When anything fails, nothing is committed or deployed, the run fails (GitHub emails the owner of the
+# schedule) and the next daily run tries again.
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      releases: ${{ steps.find.outputs.releases }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: find
+        run: |
+          releases="$(scripts/new-releases.sh)"
+          printf 'releases=%s\n' "$releases" >> "$GITHUB_OUTPUT"
+          echo "new releases: ${releases:-none}"
+
+  # Permissions are the most that build.yml gives to its jobs: pages and id-token for the deployment,
+  # contents write and actions write only for its last job, which commits versions.env and,
+  # when main moved during the run, starts a build of it.
+  build:
+    needs: detect
+    if: needs.detect.outputs.releases != ''
+    permissions:
+      contents: write
+      actions: write
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/build.yml
+    with:
+      add_releases: ${{ needs.detect.outputs.releases }}
+    secrets: inherit

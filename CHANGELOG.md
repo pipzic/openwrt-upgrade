@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.7.3-r15 - 2026-12-29
+
+- Packages of the official release image that `profiles.json` does not list (LuCI and its parts, `luci-ssl`,
+  `luci-app-attendedsysupgrade`, `owut`, on x86 `grub2`) now go into the new image automatically, like the required
+  packages. Before, the image server did not know them, so they were reinstalled after the flash and LuCI was missing
+  for minutes (on a clean x86: 38 "reinstall" rows). The list comes from the official image manifest of the target
+  release (`openwrt-<version>-<target>.manifest`; only when it is missing, the manifest of the profile found
+  through `profiles.json`), not from `/rom`: the `/rom` of a router that this tool flashed is the reduced image
+  without LuCI, so it could not bring them back. A manifest name is added when it is not in the `profiles.json`
+  closure, is still installed (a package you removed is not added back), is offered by an official repository and is
+  not a dependency of another such package. The manifest is kept in RAM like `profiles.json`. Only when it cannot be
+  fetched the list of the running image (`/rom/etc/apk/world`, else the `/rom` package database) is used, and a build
+  says so. The Packages page shows them locked and ticked with the reason "stock firmware package" (Russian
+  translation included), `analyze` prints `R <name> stock`, the size check and the status counts include them. A stock
+  package that no official repository offers is not added (the image server would reject the build), and a build
+  without the firmware profile says that the stock packages are not added.
+- `upgrade` now refuses by default when any third-party feed (a list in `/etc/apk/repositories.d` except
+  `distfeeds.list`) has no packages for the target release, naming each feed (exit code 1, message `feeds_missing: ...`;
+  before, only this project's own feed refused and others were a warning). `upgrade --ignore-missing-feeds` flashes
+  without those feeds; this project's own feed missing stays a refusal. `test-build` and `check` only report
+  `feeds_missing`. rpcd: `upgrade` takes the boolean `ignore_missing_feeds` (default false) and the refusal has the
+  error code `feeds_missing`. LuCI, Status page, Upgrade dialog: the missing feeds are listed, **Upgrade now** stays
+  disabled until you tick "Flash without these feeds" (Russian: «Прошить без этих фидов»), and ticking it opens a
+  confirmation with a warning.
+- Repository (no package change): a daily workflow `new-releases.yml` finds a new, completely published OpenWrt 25.12.N,
+  builds, signs and tests it, deploys the feed and only then adds it to `RELEASES` (see the README, "New releases").
+  The README no longer lists the supported releases; it points at `versions.env`.
+
 ## 0.7.2-r14 - 2026-12-28
 
 - After a restore, the packages that were listed by name in the package selection before the upgrade (for example

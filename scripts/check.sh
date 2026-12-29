@@ -25,6 +25,9 @@ if command -v dash > /dev/null 2>&1; then
 	TEST_SH=dash dash "$project/tests/rpcd.sh" || status=1
 fi
 
+printf '== release detection scripts\n'
+bash "$project/tests/releases.sh" || status=1
+
 printf '== postinst\n'
 sh "$project/tests/postinst.sh" || status=1
 
@@ -61,6 +64,13 @@ if command -v msgfmt > /dev/null 2>&1; then
 	msgfmt -c -o /dev/null "$luci/po/ru/openwrt-upgrade.po" 2> /dev/null || { msgfmt -c -o /dev/null "$luci/po/ru/openwrt-upgrade.po"; status=1; }
 else
 	printf 'msgfmt not found: translation not checked\n'
+fi
+
+printf '== workflows\n'
+if command -v actionlint > /dev/null 2>&1; then
+	actionlint "$project"/.github/workflows/*.yml || status=1
+else
+	printf 'actionlint not found: workflows not checked\n' >&2
 fi
 
 printf '== shellcheck\n'

@@ -37,6 +37,8 @@ LOCKDIR=$ROOT/var/run/openwrt-upgrade.lock
 CACHE=$ROOT/var/run/openwrt-upgrade/cache
 # The apk 3 text database of the installed packages.
 INSTALLED=$ROOT/lib/apk/db/installed
+# What the running firmware image itself installed (read-only squashfs); absent on ext4 images.
+ROM_WORLD=$ROOT/rom/etc/apk/world
 # The OpenWrt release this package was built for (written at build time; the package refuses to
 # install on another release).
 BUILT_FOR_FILE=$ROOT/usr/share/openwrt-upgrade/release
@@ -431,11 +433,170 @@ list_names() {
 	sed -e 's/#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$1" | awk '/^[A-Za-z0-9][A-Za-z0-9+_.-]*$/'
 }
 
+# rom_names: the fallback list of the stock packages, when the official image manifest cannot be
+# fetched: the explicit list of the running image (/rom/etc/apk/world, version pins stripped,
+# "kernel" skipped), else the packages of the image database that no other package of it depends
+# on (a dependency through a provides name counts too). Nothing without /rom. The packages chosen
+# now (UCI image_package) are left out.
+#!NOTE: /rom is only a fallback. On a router that this tool flashed, /rom is the image that the
+# image server built from the reduced request, which lacks LuCI and the other extras of the
+# release image, and its world also holds the packages the user asked for.
+rom_names() {
+	local skip
+	skip=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	uci -q get openwrt-upgrade.main.image_package 2> /dev/null | tr -s ' \t' '\n' > "$skip" || :
+	if [ -r "$ROM_WORLD" ]; then
+		sed -e 's/#.*$//' -e 's/[<>=~@].*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$ROM_WORLD"
+	elif [ -r "$ROM_DB" ]; then
+		awk '
+			/^P:/ { cur = substr($0, 3); names[cur] = 1 }
+			/^p:/ { n = split(substr($0, 3), a, " "); for (i = 1; i <= n; i++) { t = a[i]; sub(/[<>=~].*$/, "", t); prov[t] = prov[t] " " cur } }
+			/^D:/ { n = split(substr($0, 3), a, " "); for (i = 1; i <= n; i++) { t = a[i]; if (t ~ /^!/) continue; sub(/[<>=~].*$/, "", t); nd++; dn[nd] = t; downer[nd] = cur } }
+			END {
+				for (i = 1; i <= nd; i++) {
+					dep[dn[i]] = 1
+					m = split(prov[dn[i]], q, " ")
+					for (j = 1; j <= m; j++) if (q[j] != downer[i]) dep[q[j]] = 1
+				}
+				for (p in names) if (!(p in dep)) print p
+			}' "$ROM_DB"
+	fi | awk -v skipf="$skip" '
+		BEGIN { while ((getline l < skipf) > 0) skip[l] = 1 }
+		/^[A-Za-z0-9][A-Za-z0-9+_.-]*$/ && $0 != "kernel" && !($0 in skip)' | LC_ALL=C sort -u
+	rm -f "$skip"
+}
+
+# stock_manifest <version>: the package names of the official release image of this device, from
+# its image manifest ("name - version" per line). The manifest sits next to profiles.json. The
+# official releases (23.05, 24.10, 25.12) publish only the manifest of the whole target,
+# openwrt-<version>-<target with - for />.manifest (for example openwrt-25.12.7-x86-64.manifest),
+# so it is tried first and costs one small request. Only when it is missing, the profile is
+# resolved in profiles.json and <image_prefix>.manifest is tried. "kernel" is left out. The list is
+# kept in RAM per release and target. Fails (no output) when no manifest can be read.
+stock_manifest() {
+	local version="$1" board target name file tmp profile prefix base cand
+	case $version in '' | *[!A-Za-z0-9._-]*) return 1 ;; esac
+	board=$(ubus call system board 2> /dev/null) || return 1
+	target=$(jsonfilter -s "$board" -e '@.release.target' 2> /dev/null) || target=
+	name=$(jsonfilter -s "$board" -e '@.board_name' 2> /dev/null) || name=
+	case $target in '' | *[!A-Za-z0-9._/-]*) return 1 ;; esac
+	file=$CACHE/manifest.$version.$(printf '%s' "$target" | tr -c 'A-Za-z0-9._-' _)
+	if [ -s "$file" ]; then
+		cat "$file"
+		return 0
+	fi
+	base=https://downloads.openwrt.org/releases/$version/targets/$target
+	tmp=$(mktemp -d "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	: > "$tmp/list"
+	cand=openwrt-$version-$(printf '%s' "$target" | tr / -)
+	stock_manifest_get "$base/$cand.manifest" "$tmp" || {
+		prefix=
+		if wget -q -T 20 -O "$tmp/profiles.json" "$base/profiles.json" 2> /dev/null &&
+			profile=$(sh "$LIBEXEC/profile-key" "$tmp/profiles.json" "$name" "$version" "$target" 2> /dev/null); then
+			prefix=$(jsonfilter -i "$tmp/profiles.json" -e "@.profiles[\"$profile\"].image_prefix" 2> /dev/null) || prefix=
+		fi
+		case $prefix in '' | *[!A-Za-z0-9._-]*) : ;; *) [ "$prefix" = "$cand" ] || stock_manifest_get "$base/$prefix.manifest" "$tmp" ;; esac
+	}
+	if [ ! -s "$tmp/list" ]; then
+		rm -rf "$tmp"
+		return 1
+	fi
+	mkdir -p "$CACHE"
+	if cp "$tmp/list" "$CACHE/manifest.new.$$"; then mv "$CACHE/manifest.new.$$" "$file" || rm -f "$CACHE/manifest.new.$$"; fi
+	cat "$tmp/list"
+	rm -rf "$tmp"
+}
+
+# stock_manifest_get <url> <tmp dir>: the package names of one manifest into <tmp dir>/list. A
+# manifest line is "name - version": anything else (an error page) is no manifest.
+stock_manifest_get() {
+	wget -q -T 20 -O "$2/manifest" "$1" 2> /dev/null || return 1
+	awk '$2 == "-" && $1 ~ /^[A-Za-z0-9][A-Za-z0-9+_.-]*$/ && $1 != "kernel" { print $1 }' "$2/manifest" | LC_ALL=C sort -u > "$2/list"
+	[ -s "$2/list" ]
+}
+
+# leaf_names <names file>: the names of the file that no other name of it depends on, by the
+# dependencies of the installed packages (a dependency through a provides name counts too). The
+# manifest also lists the libraries the stock packages pull in; they belong to their packages and
+# have release-specific names (libubox20260213), so only the packages on top are requested.
+leaf_names() {
+	awk -v namesf="$1" '
+		BEGIN { while ((getline l < namesf) > 0) m[l] = 1 }
+		/^P:/ { cur = substr($0, 3) }
+		/^p:/ { n = split(substr($0, 3), a, " "); for (i = 1; i <= n; i++) { t = a[i]; sub(/[<>=~].*$/, "", t); prov[t] = prov[t] " " cur } }
+		/^D:/ { n = split(substr($0, 3), a, " "); for (i = 1; i <= n; i++) { t = a[i]; if (t ~ /^!/) continue; sub(/[<>=~].*$/, "", t); nd++; dn[nd] = t; downer[nd] = cur } }
+		END {
+			for (i = 1; i <= nd; i++) {
+				if (!(downer[i] in m)) continue
+				if (dn[i] != downer[i]) dep[dn[i]] = 1
+				k = split(prov[dn[i]], q, " ")
+				for (j = 1; j <= k; j++) if (q[j] != downer[i]) dep[q[j]] = 1
+			}
+			for (n in m) if (!(n in dep)) print n
+		}' "$INSTALLED" | LC_ALL=C sort -u
+}
+
+# Set by build_image: say so when the stock packages cannot be added.
+STOCK_NOTE=0
+# The release whose image manifest is the stock source (build_image sets the target release);
+# empty: the release of the router.
+STOCK_VERSION=
+# When set, stock_extras leaves the stock set it computed in this file, so that analyze does not
+# compute it a second time (the group of image_packages runs in a subshell: a file is the way out).
+STOCK_PRE=
+# stock_extras: "name<TAB>stock" for the packages of the official release image that the firmware
+# profile (profiles.json) does not cover: the names of the image manifest of the target release
+# (stock_manifest) that are installed now (a package the user removed is not added back), that an
+# official repository offers (the image server rejects a whole build for a name it does not know,
+# and a stock package is locked in the view, so the user could not take it out) and that no other
+# such package depends on. The image server builds from the profile plus the request only, so
+# without them LuCI and the like would be missing after the flash. When the manifest cannot be
+# fetched, the list of the running image (rom_names) is used, with a note. Needs the profile: when
+# it is unavailable (stock_kind image) nothing is added. The stock closure (stock_defaults) is that
+# of the current release's profiles.json while the manifest is of the target release: a package
+# that moved into default_packages in the target is still requested here as a stock row. Harmless
+# duplication, the image server deduplicates it.
+stock_extras() {
+	local names stock name cand mf
+	stock=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	stock_set "$stock" "$PROFILE"
+	if [ "$STOCK_KIND" != defaults ]; then
+		if [ "$STOCK_NOTE" = 1 ]; then note 'stock firmware packages not added: the firmware profile is unavailable'; fi
+		rm -f "$stock"
+		return 0
+	fi
+	[ -z "$STOCK_PRE" ] || cp "$stock" "$STOCK_PRE"
+	if names=$(stock_manifest "${STOCK_VERSION:-$(current_release)}") && [ -n "$names" ]; then
+		mf=1
+	else
+		mf=0
+		# Tell cmd_analyze (this runs in a subshell) that the result is degraded.
+		[ -z "$STOCK_PRE" ] || : > "$STOCK_PRE.fallback"
+		names=$(rom_names)
+		if [ "$STOCK_NOTE" = 1 ]; then
+			if [ -n "$names" ]; then
+				note 'the official image manifest cannot be fetched; the stock packages are taken from the running image, which may lack some of them'
+			else
+				note 'stock firmware packages not added: the official image manifest cannot be fetched'
+			fi
+		fi
+	fi
+	cand=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	printf '%s\n' "$names" | while IFS= read -r name; do
+		[ -n "$name" ] || continue
+		grep -qx -- "$name" "$stock" && continue
+		if apk info -e "$name" > /dev/null 2>&1 && is_official "$name"; then printf '%s\n' "$name"; fi
+	done > "$cand"
+	if [ "$mf" = 1 ]; then leaf_names "$cand"; else cat "$cand"; fi | awk '{ print $0 "\tstock" }'
+	rm -f "$stock" "$cand"
+}
+
 # image_packages [required file]: prints the package set to bake into the image, sorted. The set
-# is the packages the user chose (UCI image_package), the output of the image-packages hooks and
-# the names of the image lists that are installed. A name of a list that is not installed is
-# ignored. The last two groups are required: when a file is given, it gets "name<TAB>reason" lines
-# (reason "list" or "hook:<hook>", the first source wins). Fails when a hook fails.
+# is the packages the user chose (UCI image_package), the output of the image-packages hooks, the
+# names of the image lists that are installed and the stock extras (stock_extras). A name of a list
+# that is not installed is ignored. The last three groups are required: when a file is given, it
+# gets "name<TAB>reason" lines (reason "list", "hook:<hook>" or "stock", the first source wins).
+# Fails when a hook fails.
 image_packages() {
 	local out who req rc=0 name list
 	out=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
@@ -457,6 +618,7 @@ image_packages() {
 			done
 		done
 		cat "$who"
+		stock_extras
 	} | awk -F '\t' '!seen[$1]++' > "$req"
 	{
 		uci -q get openwrt-upgrade.main.image_package 2>/dev/null || :
@@ -743,10 +905,10 @@ stock_defaults() {
 # package database of the running image (/rom/lib/apk/db/installed), on purpose. A stock x86 image
 # really ships luci, luci-ssl and luci-app-attendedsysupgrade although profiles.json does not list
 # them (checked in the official 25.12.5 x86/64 rootfs), but the new image is built by the image
-# server from exactly profiles.json plus the chosen packages, so it will not have them. Counting
-# the running image's packages as stock would drop them from the profile, and LuCI would be gone
-# after the flash; as profile packages they are reinstalled by the restore. The image database is
-# only the fallback when profiles.json is unavailable (stock_kind image).
+# server from exactly profiles.json plus the chosen packages, so it will not have them. Those extra
+# stock packages come from the release image manifest (stock_extras) and are baked into the image
+# as locked "stock" rows. The image database is only the fallback when profiles.json is
+# unavailable (stock_kind image).
 STOCK_KIND=
 # stock_set <out file> <profile file>: the names of the packages of the stock image. Normally the
 # closure of the default packages; without them (no network) the packages of the running image
@@ -782,7 +944,7 @@ cache_key() {
 	local f
 	{
 		for f in "$INSTALLED" "$ROM_DB" "$WORLD" "$PROFILE" "$IMAGE_LIST_BUILTIN" "$IMAGE_LIST_USER" "$ROOT/etc/config/openwrt-upgrade" "$ROOT/etc/openwrt_release" \
-			"$ROOT/etc/apk/repositories.d"/*.list "$HOOKS_BUILTIN"/* "$HOOKS_USER"/*; do
+			"$ROM_WORLD" "$ROOT/etc/apk/repositories.d"/*.list "$HOOKS_BUILTIN"/* "$HOOKS_USER"/*; do
 			[ -f "$f" ] || continue
 			printf '%s %s %s\n' "$f" "$(date -r "$f" +%s)" "$(wc -c < "$f" | tr -d ' ')"
 		done
@@ -1265,22 +1427,26 @@ own_feed_message() {
 	printf 'the openwrt-upgrade feed (%s) has no packages for OpenWrt %s yet, so this tool would be lost after the flash; try again when the feed has that release' "$OWN_FEED_LIST" "$1"
 }
 
-# feeds_report <version> <note|warn>: the feed check of test-build (note: nothing is written) and
+# feeds_report <version> [note|warn]: the feed check of test-build (note: nothing is written) and
 # upgrade (warn: the warning stays in the log). Sets FEEDS_OWN_MISSING to 1 when the feed of this
-# project is not ready for the release; other feeds only get a warning line.
+# project is not ready for the release and FEEDS_OTHER to the other lists without an index (blank
+# separated). Without the second argument nothing is said; with it every other feed gets a line.
 FEEDS_OWN_MISSING=0
+FEEDS_OTHER=
 # Set by feeds_report: the lists without an index for the release, comma separated.
 FEEDS_MISSING=
 feeds_report() {
 	local name missing
 	FEEDS_OWN_MISSING=0
+	FEEDS_OTHER=
 	missing=$(feeds_missing "$1")
 	FEEDS_MISSING=$(printf '%s' "$missing" | tr '\n' ',')
 	for name in $missing; do
 		if [ "$name" = "$OWN_FEED_LIST" ]; then
 			FEEDS_OWN_MISSING=1
 		else
-			"$2" "the feed in $name has no packages for OpenWrt $1 yet; its packages cannot be installed after the flash until it has"
+			FEEDS_OTHER="$FEEDS_OTHER${FEEDS_OTHER:+ }$name"
+			[ -z "${2-}" ] || "$2" "the feed in $name has no packages for OpenWrt $1 yet; its packages cannot be installed after the flash until it has"
 		fi
 	done
 }
@@ -1298,7 +1464,11 @@ SHOW_SIZES=0
 build_image() {
 	local version="$1" image_file="$2" current image
 	current=$(current_release)
+	STOCK_NOTE=1
+	STOCK_VERSION=$version
 	image=$(image_packages) || die 1 'cannot collect the image packages'
+	STOCK_NOTE=0
+	STOCK_VERSION=
 	size_collect "$image"
 	if [ "$SHOW_SIZES" = 1 ]; then size_print; fi
 	ram_check
@@ -1460,7 +1630,13 @@ analyze_build() {
 	printf '%s\n' "$1" | awk NF > "$tmp/image"
 	{ cat "$PROFILE" 2> /dev/null || :; } | awk NF > "$tmp/profile"
 	cat "$tmp/profile" "$tmp/image" | LC_ALL=C sort -u > "$tmp/rows"
-	stock_set "$tmp/stock" "$tmp/profile"
+	if [ -n "$STOCK_PRE" ] && [ -s "$STOCK_PRE" ]; then
+		# Computed by stock_extras a moment ago (the defaults kind only).
+		cp "$STOCK_PRE" "$tmp/stock"
+		STOCK_KIND=defaults
+	else
+		stock_set "$tmp/stock" "$tmp/profile"
+	fi
 	STOCK_FILE=$tmp/stock
 	if [ -n "${2-}" ]; then awk -F '\t' 'NF >= 2 { print "R\t" $1 "\t" $2 }' "$2"; fi
 	awk -v db="$INSTALLED" -v rowsf="$tmp/rows" "$AWK_GRAPH$AWK_RESOLVE" > "$tmp/real"
@@ -1484,7 +1660,7 @@ STOCK_FILE=
 # analyze [--refresh]: the result is cached (see "analysis cache"); --refresh recomputes it.
 # The last line says cache=hit or cache=miss.
 cmd_analyze() {
-	local refresh=0 key image body req
+	local refresh=0 key image body req degraded
 	case ${1-} in
 		'') ;;
 		--refresh) refresh=1 ;;
@@ -1498,12 +1674,16 @@ cmd_analyze() {
 		return 0
 	fi
 	req=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
-	image=$(image_packages "$req") || { rm -f "$req"; die 1 'cannot collect the image packages'; }
+	STOCK_PRE=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
+	image=$(image_packages "$req") || { rm -f "$req" "$STOCK_PRE" "$STOCK_PRE.fallback"; die 1 'cannot collect the image packages'; }
 	body=$(mktemp "${TMPDIR:-/tmp}/openwrt-upgrade.XXXXXX")
 	analyze_build "$image" "$req" > "$body"
-	rm -f "$req"
+	degraded=0
+	[ ! -e "$STOCK_PRE.fallback" ] || degraded=1
+	rm -f "$req" "$STOCK_PRE" "$STOCK_PRE.fallback"
+	STOCK_PRE=
 	# A degraded (offline) stock set is not cached: the next call retries the download.
-	[ "$STOCK_KIND" = image ] || cache_write analyze "$key" "$body"
+	if [ "$STOCK_KIND" != image ] && [ "$degraded" = 0 ]; then cache_write analyze "$key" "$body"; fi
 	cat "$body"
 	rm -f "$body"
 	printf 'cache=miss\n'
@@ -1718,9 +1898,17 @@ cmd_test_build() {
 	return "$rc"
 }
 
+# upgrade [--ignore-missing-feeds] <version>: flashes the image of that version. It refuses (exit
+# code 1, "feeds_missing:" in the message) while a third-party feed has no packages for the
+# version, because its packages could not be reinstalled after the flash; the option flashes anyway
+# without those feeds. The feed of this project is never skipped.
 cmd_upgrade() {
-	local version current backup_id image_file
-	[ $# = 1 ] || die 2 'usage: openwrt-upgrade upgrade <version>'
+	local version current backup_id image_file ignore=0 name
+	if [ "${1-}" = --ignore-missing-feeds ]; then
+		ignore=1
+		shift
+	fi
+	[ $# = 1 ] || die 2 'usage: openwrt-upgrade upgrade [--ignore-missing-feeds] <version>'
 	version=$1
 	valid_version "$version" || die 2 'invalid target version'
 	lock_acquire
@@ -1732,8 +1920,18 @@ cmd_upgrade() {
 	current=$(current_release)
 	# The restore reinstalls this tool from its own feed of the new release: without it the tool
 	# and its newer packages would be lost, so this is a refusal, not a warning.
-	feeds_report "$version" warn
+	feeds_report "$version"
 	[ "$FEEDS_OWN_MISSING" = 0 ] || die 1 "$(own_feed_message "$version")"
+	# Any other feed without packages for the release refuses by default, so a service that needs
+	# one is not lost silently; --ignore-missing-feeds is the explicit decision to flash without it.
+	if [ -n "$FEEDS_OTHER" ]; then
+		if [ "$ignore" = 0 ]; then
+			die 1 "feeds_missing: the feeds in $(printf '%s' "$FEEDS_OTHER" | sed 's/ /, /g') have no packages for OpenWrt $version yet, so their packages could not be installed after the flash; wait until they have, or flash without them (--ignore-missing-feeds)"
+		fi
+		for name in $FEEDS_OTHER; do
+			warn "the feed in $name has no packages for OpenWrt $version yet; its packages cannot be installed after the flash until it has"
+		done
+	fi
 	backup_id="$version-$(date +%s)"
 	image_file=${OU_IMAGE:-/tmp/openwrt-upgrade-firmware.bin}
 	# The same build and size steps as test-build; success keeps the image for the flash. An image
