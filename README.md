@@ -554,6 +554,15 @@ for the OpenWrt-only `jsonfilter`), checks the LuCI files (`jq empty` on the JSO
 `msgfmt -c` on the translation, and `sh -n` and a run of the hook template of the Hooks page; the last two are skipped with a note when the tool is missing) and runs
 `shellcheck -s sh` on all shell files of the package. `dash`, `jq` and `shellcheck` are required. The repository contains only `example.org`, RFC 5737 addresses and the public project URLs.
 
+To run the checks and the build on another Linux machine instead of your own, use
+[offlap](https://github.com/pipzic/offlap); `offlap.toml` holds the tasks:
+
+```sh
+offlap run --on SERVER check     # scripts/check.sh
+offlap run --on SERVER busybox   # the unit tests under OpenWrt's own shell
+offlap run --on SERVER build     # the packages of every release, into out/
+```
+
 ## Docker notes
 
 Docker keeps its data in `data_root`. With extroot, put it on the external disk **outside the root overlay**, for

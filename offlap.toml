@@ -1,0 +1,28 @@
+# Checks and builds on another machine, with offlap (https://github.com/pipzic/offlap).
+name = "openwrt-upgrade"
+silence = "10m"
+
+# Everything scripts/check.sh does: offlap run --on SERVER --wait 8m check
+[tasks.check]
+containerfile = "offlap/check.Containerfile"
+memory = "1G"
+run = "sh scripts/check.sh"
+
+# The packages of every release into out/: offlap run --on SERVER --wait 8m build
+[tasks.build]
+containerfile = "Dockerfile"
+platform = "linux/amd64"
+memory = "2G"
+silence = "20m"  # the download of the SDK prints nothing
+keep = ["cache"]  # the SDK archive
+env = { BUILD_JOBS = "12" }
+run = 'CACHE_DIR="$PWD/cache" OUT_DIR="$PWD/out" bash scripts/build.sh'
+get = ["out/**"]
+
+# The unit tests under the BusyBox of a release: offlap run --on SERVER --wait 8m busybox
+[tasks.busybox]
+containerfile = "offlap/rootfs.Containerfile"
+build_args = { RELEASE = "25.12.7" }
+platform = "linux/amd64"
+memory = "1G"
+run = "sh tests/run.sh && sh tests/rpcd.sh && sh tests/postinst.sh"
