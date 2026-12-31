@@ -18,6 +18,17 @@ fail() {
 	exit 1
 }
 
+# OpenWrt's download server drops a transfer now and then; that says nothing about the packages.
+retry() {
+	tries=1
+	until "$@"; do
+		[ "$tries" -lt 5 ] || return 1
+		tries=$((tries + 1))
+		echo "failed, trying again ($tries): $*"
+		sleep 5
+	done
+}
+
 # Prepare what a boot would have created.
 prepare() {
 	mkdir -p /var/lock /var/run /var/log /tmp/.uci
@@ -35,7 +46,7 @@ case_install() {
 	prepare
 	trust_feed
 	use_feed "$FEED"
-	apk update
+	retry apk update
 	# With the package scripts: the preinst guard must let the release it is built for through.
 	apk add openwrt-upgrade luci-app-openwrt-upgrade
 
@@ -94,7 +105,7 @@ case_refuse() {
 	prepare
 	trust_feed
 	use_feed "$FEED"
-	apk update
+	retry apk update
 	if apk add openwrt-upgrade > /tmp/refuse.out 2>&1; then fail "the package of another release installed without an error"; fi
 	grep -q "built for OpenWrt ${3:?feed release needed}, but this router runs OpenWrt $release" /tmp/refuse.out \
 		|| fail "the refusal does not name both releases: $(cat /tmp/refuse.out)"
@@ -128,7 +139,7 @@ case_tampered() {
 		printf 'tampered' >> "$package"
 	done
 	use_feed /tmp/feed
-	apk update
+	retry apk update
 	apk list openwrt-upgrade | grep -q '^openwrt-upgrade-' \
 		|| fail "the index was not readable, so the check proved nothing"
 	if apk add --no-cache openwrt-upgrade; then

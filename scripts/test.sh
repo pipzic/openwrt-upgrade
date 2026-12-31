@@ -51,8 +51,8 @@ if [[ "$release" == "$newest" ]]; then
     set -e
     mkdir -p /var/lock /var/run /tmp/repo
     cp -a /src/. /tmp/repo/
-    apk update >/dev/null
-    apk add jq >/dev/null
+    n=0
+    until apk update >/dev/null && apk add jq >/dev/null; do n=$((n + 1)); [ "$n" -lt 5 ]; sleep 5; done
     cd /tmp/repo
     echo "sh is $(readlink /bin/sh)"
     sh tests/run.sh
