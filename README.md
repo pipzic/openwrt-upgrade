@@ -42,7 +42,7 @@ The script adds this project's package feed with its key and installs the tool. 
 > [!WARNING]
 > A flash erases the internal storage of the router. Saved settings stay and packages are installed again. Your own files there and Docker data there are lost. Before the first upgrade, make a backup, find out how to recover your router model if it does not start, and read [Before you flash](docs/before-you-flash.md).
 
-In the web interface open **Services > Upgrade** and press **Test build**. Read what it says, then press **Upgrade…**. Or do the same over SSH:
+In the web interface open **Services > Upgrade** and press **Test build**. Read what it says, then press **Upgrade**. Or do the same over SSH:
 
 ```sh
 openwrt-upgrade check                # is there a newer OpenWrt?
@@ -55,7 +55,7 @@ The router restarts, twice with an external disk, and the network is gone for a 
 
 ## Read more
 
-| | |
+| Page | What you find there |
 |---|---|
 | [Before you flash](docs/before-you-flash.md) | What survives, external disks, Docker, routers where the size cannot be checked |
 | [Settings and packages](docs/settings.md) | Every option, and how packages get into the image |
