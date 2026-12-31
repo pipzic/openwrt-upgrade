@@ -3,7 +3,7 @@ name: build
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', 'LICENSE', 'NOTICE']
+    paths-ignore: ['**.md', 'docs/images/**', 'LICENSE', 'NOTICE']
   workflow_dispatch:
   # Called by new-releases.yml with the releases that OpenWrt has just published: they are built,
   # signed and tested as if they were in versions.env, and only after the deployment do they go

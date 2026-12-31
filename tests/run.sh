@@ -425,11 +425,11 @@ pass 'install'
 
 # ---------- feed installer ----------
 
-# The checksum pinned in install.sh and README must be the one of the published public key.
+# The checksum pinned in install.sh and in docs/install.md must be the one of the published public key.
 key_sum=$(sha256sum "$project/keys/openwrt-upgrade.pem" 2> /dev/null || shasum -a 256 "$project/keys/openwrt-upgrade.pem")
 key_sum=${key_sum%% *}
 has "$project/install.sh" "KEY_SHA256=$key_sum" 'install.sh pins the checksum of keys/openwrt-upgrade.pem'
-has "$project/README.md" "KEY_SHA256=$key_sum" 'README pins the checksum of keys/openwrt-upgrade.pem'
+has "$project/docs/install.md" "KEY_SHA256=$key_sum" 'docs/install.md pins the checksum of keys/openwrt-upgrade.pem'
 # The versions file feeds the build; both packages must carry its version.
 . "$project/versions.env"
 for mk in "$project"/packages/*/Makefile; do
@@ -441,8 +441,8 @@ for release in $RELEASES; do
 	case ${release#25.12.} in '' | *[!0-9]*) fail "RELEASES has a strange release: $release" ;; esac
 	case $release in 25.12.*) ;; *) fail "RELEASES has a strange release: $release" ;; esac
 done
-# The README does not list the releases (a bot adds them): it points at versions.env.
-has "$project/README.md" 'RELEASES` of [`versions.env`](versions.env)' 'README points at versions.env for the supported releases'
+# The docs do not list the releases (a bot adds them): docs/install.md points at versions.env.
+has "$project/docs/install.md" 'RELEASES` of [`versions.env`](../versions.env)' 'docs/install.md points at versions.env for the supported releases'
 has "$project/install.sh" 'REPO="$FEED/$DISTRIB_RELEASE/packages.adb"' 'install.sh uses the feed of the exact release'
 pass 'feed installer and versions'
 
