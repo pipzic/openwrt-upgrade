@@ -1,0 +1,79 @@
+#!/bin/sh
+# How the external disk (extroot) is found in fstab. Sourced by the command, for the check before
+# a flash, and by the hook 10-extroot, which prepares the disk: both must agree about the disk.
+
+#!NOTE: ranges, not [:upper:]/[:lower:]: OpenWrt's BusyBox tr is built without character classes.
+# shellcheck disable=SC2018,SC2019  # classes are what BusyBox lacks; uuids, labels and paths are ASCII
+lc() { printf '%s' "$1" | tr 'A-Z' 'a-z'; }
+
+# block_field <line of "block info"> <UUID|LABEL|TYPE>: the value, empty when the line has none.
+block_field() { printf '%s\n' "$1" | sed -n "s/.* $2=\"\([^\"]*\)\".*/\1/p"; }
+
+# internal_storage <line of "block info">: true for mtd and UBI devices and for the overlay partition
+# that fstools makes on a disk (label rootfs_data).
+internal_storage() {
+	case $1 in
+		/dev/mtd* | /dev/ubi* | *' LABEL="rootfs_data"'*) return 0 ;;
+	esac
+	return 1
+}
+
+# external_overlay: the line of "block info" of the external disk that is mounted on /overlay now.
+external_overlay() {
+	block info 2> /dev/null | while IFS= read -r line; do
+		case $line in *' MOUNT="/overlay"'*) ;; *) continue ;; esac
+		if internal_storage "$line"; then continue; fi
+		printf '%s\n' "$line"
+		break
+	done
+}
+
+# overlay_sections: the fstab sections whose target is /overlay (not necessarily @mount[0]).
+overlay_sections() {
+	uci show fstab 2> /dev/null | sed -n "s/^fstab\.\(.*\)\.target='\/overlay'\$/\1/p"
+}
+
+# extroot_section_state <device> <uuid> <label>: "<state> <section>" for the /overlay sections of fstab.
+# ok: an enabled one names the disk (by uuid, label or device, any of them as block-mount does: the
+# uuid in any letter case, the device also without /dev/);
+# disabled: one names it but is switched off; other: /overlay sections exist, none names the disk;
+# none: no /overlay section. The loop reads section names, so nothing here is subject to globbing.
+extroot_section_state() {
+	overlay_sections | {
+		best=none
+		best_sec=
+		while IFS= read -r sec; do
+			[ -n "$sec" ] || continue
+			s_uuid=$(uci -q get "fstab.$sec.uuid" 2> /dev/null) || s_uuid=
+			s_label=$(uci -q get "fstab.$sec.label" 2> /dev/null) || s_label=
+			s_dev=$(uci -q get "fstab.$sec.device" 2> /dev/null) || s_dev=
+			named=0
+			if [ -n "$s_uuid" ] && [ -n "$2" ] && [ "$(lc "$s_uuid")" = "$(lc "$2")" ]; then named=1; fi
+			if [ -n "$s_label" ] && [ -n "$3" ] && [ "$s_label" = "$3" ]; then named=1; fi
+			if [ -n "$s_dev" ]; then
+				if [ "${s_dev##*/}" = "${1##*/}" ] || [ "$(readlink -f "$s_dev" 2> /dev/null || :)" = "$1" ]; then named=1; fi
+			fi
+			if [ "$named" = 0 ]; then
+				# Only an enabled section for another disk is "a different disk"; switched-off
+				# placeholders (OpenWrt ships some) leave the reason "no mount for it".
+				o_en=$(uci -q get "fstab.$sec.enabled" 2> /dev/null) || o_en=1
+				case $o_en in
+					0 | no | off | false | disabled) ;;
+					*) if [ "$best" = none ]; then best=other; fi ;;
+				esac
+				continue
+			fi
+			en=$(uci -q get "fstab.$sec.enabled" 2> /dev/null) || en=1
+			case $en in
+				0 | no | off | false | disabled)
+					if [ "$best" != ok ]; then best=disabled; best_sec=$sec; fi
+					;;
+				*)
+					best=ok
+					best_sec=$sec
+					;;
+			esac
+		done
+		printf '%s %s\n' "$best" "$best_sec"
+	}
+}

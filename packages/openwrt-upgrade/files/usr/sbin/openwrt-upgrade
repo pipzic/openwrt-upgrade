@@ -1475,8 +1475,7 @@ feeds_report() {
 # lost (this happens when the overlay was copied to the disk before "uci commit fstab"). So the fstab
 # is compared with the disk that is mounted on /overlay now. No extroot in use: nothing to keep.
 #!NOTE: the mounted device comes from "block info" (MOUNT="/overlay"), not from fstab, because the
-# 10-extroot hook can only see an extroot that fstab already names. Internal storage is skipped:
-# mtd and UBI devices, and the overlay partition that fstools makes on a disk (label rootfs_data).
+# check is about an extroot that fstab does not name. Internal storage is skipped.
 EXTROOT_SAVED=yes
 EXTROOT_DEVICE=
 EXTROOT_UUID=
@@ -1485,58 +1484,8 @@ EXTROOT_LABEL=
 EXTROOT_REASON=
 EXTROOT_SECTION=
 
-#!NOTE: ranges, not [:upper:]/[:lower:]: OpenWrt's BusyBox tr is built without character classes.
-# shellcheck disable=SC2018,SC2019  # classes are what BusyBox lacks; uuids, labels and paths are ASCII
-lc() { printf '%s' "$1" | tr 'A-Z' 'a-z'; }
-
-# overlay_sections: the fstab sections whose target is /overlay (not necessarily @mount[0]).
-overlay_sections() {
-	uci show fstab 2> /dev/null | sed -n "s/^fstab\.\(.*\)\.target='\/overlay'\$/\1/p"
-}
-
-# extroot_section_state <device> <uuid> <label>: "<state> <section>" for the /overlay sections of fstab.
-# ok: an enabled one names the disk (by uuid, label or device, any of them as block-mount does);
-# disabled: one names it but is switched off; other: /overlay sections exist, none names the disk;
-# none: no /overlay section. The loop reads section names, so nothing here is subject to globbing.
-extroot_section_state() {
-	overlay_sections | {
-		best=none
-		best_sec=
-		while IFS= read -r sec; do
-			[ -n "$sec" ] || continue
-			s_uuid=$(uci -q get "fstab.$sec.uuid" 2> /dev/null) || s_uuid=
-			s_label=$(uci -q get "fstab.$sec.label" 2> /dev/null) || s_label=
-			s_dev=$(uci -q get "fstab.$sec.device" 2> /dev/null) || s_dev=
-			named=0
-			if [ -n "$s_uuid" ] && [ -n "$2" ] && [ "$(lc "$s_uuid")" = "$(lc "$2")" ]; then named=1; fi
-			if [ -n "$s_label" ] && [ -n "$3" ] && [ "$s_label" = "$3" ]; then named=1; fi
-			if [ -n "$s_dev" ]; then
-				if [ "$s_dev" = "$1" ] || [ "$(readlink -f "$s_dev" 2> /dev/null || :)" = "$1" ]; then named=1; fi
-			fi
-			if [ "$named" = 0 ]; then
-				# Only an enabled section for another disk is "a different disk"; switched-off
-				# placeholders (OpenWrt ships some) leave the reason "no mount for it".
-				o_en=$(uci -q get "fstab.$sec.enabled" 2> /dev/null) || o_en=1
-				case $o_en in
-					0 | no | off | false | disabled) ;;
-					*) if [ "$best" = none ]; then best=other; fi ;;
-				esac
-				continue
-			fi
-			en=$(uci -q get "fstab.$sec.enabled" 2> /dev/null) || en=1
-			case $en in
-				0 | no | off | false | disabled)
-					if [ "$best" != ok ]; then best=disabled; best_sec=$sec; fi
-					;;
-				*)
-					best=ok
-					best_sec=$sec
-					;;
-			esac
-		done
-		printf '%s %s\n' "$best" "$best_sec"
-	}
-}
+# shellcheck source=/dev/null
+. "$LIBEXEC/extroot-lib"
 
 # extroot_check: sets EXTROOT_SAVED to yes or no (and the other EXTROOT_ variables when no).
 extroot_check() {
@@ -1547,18 +1496,10 @@ extroot_check() {
 	EXTROOT_LABEL=
 	EXTROOT_REASON=
 	EXTROOT_SECTION=
-	line=$(block info 2> /dev/null | awk '
-		index($0, "MOUNT=\"/overlay\"") {
-			dev = $1
-			sub(/:$/, "", dev)
-			if (dev ~ /^\/dev\/(mtd|ubi)/) next
-			if (index($0, "LABEL=\"rootfs_data\"")) next
-			print
-			exit
-		}') || line=
+	line=$(external_overlay)
 	[ -n "$line" ] || return 0
-	EXTROOT_UUID=$(printf '%s\n' "$line" | sed -n 's/.* UUID="\([^"]*\)".*/\1/p')
-	EXTROOT_LABEL=$(printf '%s\n' "$line" | sed -n 's/.* LABEL="\([^"]*\)".*/\1/p')
+	EXTROOT_UUID=$(block_field "$line" UUID)
+	EXTROOT_LABEL=$(block_field "$line" LABEL)
 	state=$(extroot_section_state "${line%%:*}" "$EXTROOT_UUID" "$EXTROOT_LABEL")
 	EXTROOT_SECTION=${state#* }
 	case ${state%% *} in

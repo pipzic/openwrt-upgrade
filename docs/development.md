@@ -13,7 +13,8 @@ packages/openwrt-upgrade/            package Makefile (PKGARCH:=all, EXTRA_DEPEN
   files/etc/config/openwrt-upgrade   settings (UCI)
   files/etc/openwrt-upgrade/hooks.d/ user hooks (a .keep file)
   files/lib/upgrade/keep.d/openwrt-upgrade   what survives a flash
-  files/usr/libexec/openwrt-upgrade/ detect, profile-key, rewrite-release, extroot-stage, firstboot
+  files/usr/libexec/openwrt-upgrade/ detect, profile-key, rewrite-release, extroot-lib, extroot-stage,
+                                     firstboot
   files/usr/share/openwrt-upgrade/   image-packages (the shipped required list)
     hooks.d/                         built-in hooks 10-extroot, 20-feeds, 50-docker
 packages/luci-app-openwrt-upgrade/   LuCI app (PKGARCH:=all)

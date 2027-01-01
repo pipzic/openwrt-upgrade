@@ -408,7 +408,7 @@ printf 'block-mount\n' > "$iroot/etc/apk/world"
 printf 'htop\n' > "$iroot/etc/openwrt-upgrade/packages"
 OU_ROOT="$iroot" sh "$project/scripts/install-local.sh" > "$out" 2>&1 || fail "install-local.sh: $(cat "$out")"
 for f in usr/sbin/openwrt-upgrade etc/init.d/openwrt-upgrade usr/libexec/openwrt-upgrade/detect usr/libexec/openwrt-upgrade/extroot-stage \
-	usr/libexec/openwrt-upgrade/firstboot usr/libexec/openwrt-upgrade/profile-key usr/libexec/openwrt-upgrade/rewrite-release usr/share/openwrt-upgrade/hooks.d/10-extroot usr/share/openwrt-upgrade/hooks.d/20-feeds \
+	usr/libexec/openwrt-upgrade/extroot-lib usr/libexec/openwrt-upgrade/firstboot usr/libexec/openwrt-upgrade/profile-key usr/libexec/openwrt-upgrade/rewrite-release usr/share/openwrt-upgrade/hooks.d/10-extroot usr/share/openwrt-upgrade/hooks.d/20-feeds \
 	usr/share/openwrt-upgrade/hooks.d/50-docker lib/upgrade/keep.d/openwrt-upgrade etc/config/openwrt-upgrade; do
 	[ -f "$iroot/$f" ] || fail "install: $f is missing"
 done
@@ -1657,6 +1657,81 @@ want_rc 75 'disk not visible yet: try again later'
 rm -f "$state_ext/uuid"
 EXT_EVENT=firstboot ext
 want_rc 0 'extroot firstboot is inactive without a recorded disk'
+
+# The hook must know every disk that the check before a flash accepts: a mount by label, by device
+# or by a UUID in other letters would otherwise pass the check and leave the disk unprepared.
+ext_case() {
+	new_root
+	mkdir -p "$state_ext" "$root/overlay/upper/etc/config" "$MOCK_DISK/upper/etc" "$MOCK_DISK/work"
+	printf 'old system\n' > "$MOCK_DISK/upper/etc/old"
+	printf 'new config\n' > "$root/overlay/upper/etc/new-file"
+	printf 'config fstab\n' > "$root/overlay/upper/etc/config/fstab"
+	printf '25.12.6-1\n' > "$(cfg backup-id)"
+	ext_info=${EXT_INFO:-'/dev/sda1: UUID="Ab-1" LABEL="data" VERSION="1.16" MOUNT="/overlay" TYPE="f2fs"'}
+	printf '/dev/sda2: UUID="u-9" LABEL="other" TYPE="ext4"\n%s\n' "$ext_info" > "$MOCK_DIR/block.info"
+	printf "fstab.@mount[0]=mount\nfstab.@mount[0].target='/mnt/data'\nfstab.@mount[1]=mount\nfstab.@mount[1].target='/overlay'\n" > "$MOCK_DIR/fstab.show"
+	uci_db 'fstab.@mount[0].uuid' u-9
+	for kv in "$@"; do uci_db "fstab.@mount[1].${kv%%=*}" "${kv#*=}"; done
+}
+for section in 'label=data' 'device=/dev/sda1 enabled=1' 'device=sda1' 'uuid=aB-1 enabled=yes' 'uuid=Ab-1' 'label=data uuid=gone'; do
+	# shellcheck disable=SC2086  # several options
+	ext_case $section
+	EXT_EVENT=image-packages ext
+	want_rc 0 "$section: image-packages"
+	eq "$(tr '\n' ' ' < "$out")" 'block-mount kmod-fs-f2fs ' "$section: the drivers of the disk go into the image"
+	EXT_EVENT=pre-upgrade ext
+	want_rc 0 "$section: pre-upgrade"
+	eq "$(cat "$state_ext/uuid")" Ab-1 "$section: the UUID of the disk is recorded, not the fstab value"
+	printf '%s\n' "$ext_info" | sed 's/ MOUNT="[^"]*"//' > "$MOCK_DIR/block.info"
+	EXT_EVENT=firstboot ext
+	want_rc 3 "$section: the first boot prepares the disk"
+	eq "$(cat "$MOCK_DISK_OUT/.openwrt-upgrade-backup-25.12.6-1/upper/etc/old")" 'old system' "$section: the old layer is moved away"
+	[ ! -e "$MOCK_DISK_OUT/upper/etc/old" ] || fail "$section: the old layer must not lie over the new firmware"
+	eq "$(cat "$MOCK_DISK_OUT/upper/etc/new-file")" 'new config' "$section: the new system is copied"
+	has "$MOCK_DIR/uci.calls" "set fstab.@mount[1].enabled=1" "$section: its own section is switched on"
+	EXT_EVENT=pre-restore ext
+	want_rc 75 "$section: pre-restore waits for the disk"
+	printf '%s\n' "$ext_info" > "$MOCK_DIR/block.info"
+	EXT_EVENT=pre-restore ext
+	want_rc 0 "$section: pre-restore passes with the disk"
+done
+# an interrupted first boot leaves the mount switched off: the next try goes on
+ext_case label=data enabled=0
+printf 'Ab-1\n' > "$state_ext/uuid"
+printf '/dev/sda1: UUID="Ab-1" LABEL="data" TYPE="f2fs"\n' > "$MOCK_DIR/block.info"
+EXT_EVENT=firstboot ext
+want_rc 3 'a mount that an interrupted try left switched off is used'
+# not active: switched off (any spelling) or another disk
+for section in 'label=data enabled=off' 'uuid=Ab-1 enabled=no' 'label=other' 'device=/dev/sdb1' 'enabled=1'; do
+	# shellcheck disable=SC2086  # several options
+	ext_case $section
+	EXT_EVENT=image-packages ext
+	eq "$(cat "$out")" '' "$section: no packages"
+	EXT_EVENT=pre-upgrade ext
+	want_rc 0 "$section: pre-upgrade"
+	[ ! -e "$state_ext/uuid" ] || fail "$section: nothing is recorded"
+done
+# the disk is not in fstab any more when the new system starts
+ext_case label=other
+printf 'Ab-1\n' > "$state_ext/uuid"
+EXT_EVENT=firstboot ext
+want_rc 1 'first boot without a mount for the disk'
+has "$err" 'no fstab mount for the external disk' 'first boot without a mount: the reason'
+# without a UUID the disk cannot be found after the flash
+EXT_INFO='/dev/sda1: LABEL="data" MOUNT="/overlay" TYPE="f2fs"' ext_case label=data
+EXT_EVENT=pre-upgrade ext
+want_rc 1 'a disk without a UUID stops the upgrade'
+has "$err" 'has no UUID' 'a disk without a UUID: the reason'
+# internal storage gets a new UUID with the flash: a label or a device does not make it an external disk
+for section in 'label=rootfs_data' 'device=/dev/loop0'; do
+	EXT_INFO='/dev/loop0: UUID="Ab-1" LABEL="rootfs_data" MOUNT="/overlay" TYPE="f2fs"' ext_case "$section"
+	EXT_EVENT=pre-upgrade ext
+	want_rc 0 "$section: pre-upgrade on internal storage"
+	[ ! -e "$state_ext/uuid" ] || fail "$section: internal storage is not recorded"
+done
+EXT_INFO='/dev/sda1: UUID="Ab-1" LABEL="rootfs_data" MOUNT="/overlay" TYPE="f2fs"' ext_case uuid=Ab-1
+EXT_EVENT=pre-upgrade ext
+eq "$(cat "$state_ext/uuid")" Ab-1 'an external disk with the label rootfs_data is known by its UUID'
 pass 'extroot hook'
 
 # ---------- docker hook ----------

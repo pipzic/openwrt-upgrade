@@ -79,12 +79,12 @@ The tool checks the syntax with `sh -n` first. It refuses an empty script and a 
 
 ### 10-extroot
 
-Works with the external overlay (extroot) on a USB or SATA disk. It is active when an enabled `fstab` mount with the target `/overlay` and a `uuid` is mounted. It finds the mount by its target, not by its position. Before all of this, the tool checks that the extroot survives the flash. See [extroot](before-you-flash.md#extroot).
+Works with the external overlay (extroot) on a USB or SATA disk. It is active when the disk is mounted on `/overlay` and an enabled `fstab` mount with the target `/overlay` names it by `uuid`, `label` or `device`. It finds the mount by its target, not by its position. Before all of this, the tool checks that the extroot survives the flash. See [extroot](before-you-flash.md#extroot).
 
 | Event | What the hook does |
 |---|---|
 | `image-packages` | Offers `block-mount` and the file system module of the disk (`kmod-fs-ext4` for ext2, ext3 and ext4, otherwise `kmod-fs-<type>`). For a USB disk it offers `kmod-usb-storage` and `kmod-usb3`. |
-| `pre-upgrade` | Requires at least 32 MiB of free space on the disk, and that no backup folder for this upgrade exists. Remembers the UUID of the disk. |
+| `pre-upgrade` | Requires at least 32 MiB of free space on the disk, and that no backup folder for this upgrade exists. Remembers the UUID of the disk, and stops the upgrade if the disk has none. |
 | `firstboot` | Waits until the disk is visible (75). Mounts it on a temporary folder, moves the old layer into `.openwrt-upgrade-backup-<id>`, starts a new layer from the saved settings, moves the `extroot.keep` folders into it and enables the mount in the new layer. Then it exits with 3, so that the router reboots into the prepared disk. |
 | `pre-restore` | Waits (75) until the external overlay is mounted. |
 

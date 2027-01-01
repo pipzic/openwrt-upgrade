@@ -1,8 +1,7 @@
 #!/bin/sh
-# shellcheck disable=SC3043  # local is supported by BusyBox ash and dash
 # Built-in hook: external overlay (extroot) on a USB or SATA disk.
-# Active only when an enabled fstab mount on /overlay is mounted by UUID; the UUID is
-# recorded before the flash and drives the later events.
+# Active only when the disk is mounted on /overlay and an enabled fstab mount names it, by UUID,
+# label or device. The UUID of the disk is recorded before the flash and drives the later events.
 # Events: image-packages, pre-upgrade, firstboot, pre-restore. Other events: exit 0.
 
 set -eu
@@ -16,6 +15,9 @@ state=${OU_STATE_DIR:?}
 event=${1-}
 backup_id=${OU_BACKUP_ID-}
 
+# shellcheck source=/dev/null
+. "$LIBEXEC/extroot-lib"
+
 block_line() {
 	block info | awk -v uuid="$1" 'index($0, "UUID=\"" uuid "\"") { print; exit }'
 }
@@ -24,43 +26,36 @@ is_mounted_overlay() {
 	[ -n "$(block info | awk -v uuid="$1" 'index($0, "UUID=\"" uuid "\"") && index($0, "MOUNT=\"/overlay\"") { print "y"; exit }')" ]
 }
 
-# overlay_sections: fstab sections whose target is /overlay (not necessarily @mount[0]).
-overlay_sections() {
-	uci show fstab 2> /dev/null | sed -n "s/^fstab\.\(.*\)\.target='\/overlay'\$/\1/p"
+# section_state <line of "block info">: "<state> <section>" of the fstab mount for that disk.
+section_state() {
+	extroot_section_state "${1%%:*}" "$(block_field "$1" UUID)" "$(block_field "$1" LABEL)"
 }
 
-# active_overlay: prints "<section> <uuid>" of the enabled /overlay mount that is mounted now.
+# active_overlay: prints the line of "block info" of the disk that is mounted on /overlay now and
+# has an enabled mount in fstab. Something that looks like internal storage counts only when fstab
+# names it by UUID: a label or a device name says nothing about an external disk there.
 active_overlay() {
-	local sec uuid
-	for sec in $(overlay_sections); do
-		uuid=$(uci -q get "fstab.$sec.uuid" 2> /dev/null) || continue
-		[ "$(uci -q get "fstab.$sec.enabled" 2> /dev/null || echo 1)" != 0 ] || continue
-		is_mounted_overlay "$uuid" || continue
-		printf '%s %s\n' "$sec" "$uuid"
-		return 0
-	done
-	return 1
-}
-
-# section_of <uuid>: the /overlay section with this UUID.
-section_of() {
-	local sec
-	for sec in $(overlay_sections); do
-		if [ "$(uci -q get "fstab.$sec.uuid" 2> /dev/null)" = "$1" ]; then
-			printf '%s\n' "$sec"
-			return 0
-		fi
-	done
-	return 1
+	block info 2> /dev/null | {
+		while IFS= read -r line; do
+			case $line in *' MOUNT="/overlay"'*) ;; *) continue ;; esac
+			if internal_storage "$line"; then
+				found=$(extroot_section_state - "$(block_field "$line" UUID)" '')
+			else
+				found=$(section_state "$line")
+			fi
+			case $found in
+				'ok '*) printf '%s\n' "$line"; exit 0 ;;
+			esac
+		done
+		exit 1
+	}
 }
 
 case $event in
 	image-packages)
-		active=$(active_overlay) || exit 0
-		uuid=${active#* }
-		line=$(block_line "$uuid")
+		line=$(active_overlay) || exit 0
 		device=${line%%:*}
-		fstype=$(printf '%s\n' "$line" | sed -n 's/.* TYPE="\([^"]*\)".*/\1/p')
+		fstype=$(block_field "$line" TYPE)
 		# The disk must be readable in early boot: the block layer, its file system and,
 		# for a USB disk, the USB storage drivers. kmod-usb3 is reported for any USB disk.
 		echo block-mount
@@ -75,8 +70,10 @@ case $event in
 		esac
 		;;
 	pre-upgrade)
-		if active=$(active_overlay); then
-			uuid=${active#* }
+		if line=$(active_overlay); then
+			uuid=$(block_field "$line" UUID)
+			# The device name can change with the reboot and a label can exist twice.
+			[ -n "$uuid" ] || { echo 'the external disk has no UUID, so it cannot be found again after the flash' >&2; exit 1; }
 			case $backup_id in '' | *[!0-9.-]*) echo 'invalid backup identifier' >&2; exit 1 ;; esac
 			if [ -e "$ROOT/overlay/.openwrt-upgrade-backup-$backup_id" ]; then
 				echo 'a backup for this operation already exists' >&2
@@ -107,7 +104,12 @@ case $event in
 			echo 'the external disk is not visible yet' >&2
 			exit 75
 		fi
-		sec=$(section_of "$uuid") || { echo 'no fstab mount for the external disk' >&2; exit 1; }
+		# Switched off is fine too: an interrupted earlier try leaves the mount that way.
+		sec=$(section_state "$line")
+		case $sec in
+			'ok '* | 'disabled '*) sec=${sec#* } ;;
+			*) echo 'no fstab mount for the external disk' >&2; exit 1 ;;
+		esac
 		if awk -v device="$device" '$1 == device { found = 1 } END { exit !found }' "$ROOT/proc/mounts"; then
 			if [ -f "$ROOT/overlay/.openwrt-upgrade-backup-$backup_id/ready" ]; then exit 0; fi
 			echo 'the external disk is already mounted; refusing to replace an active overlay' >&2

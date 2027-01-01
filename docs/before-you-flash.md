@@ -6,7 +6,7 @@ Read this page before your first real upgrade. Installing the package and runnin
 
 1. Take a backup of the router and copy it off the router. See [backup and recovery](#backup-and-recovery).
 2. Run `openwrt-upgrade check` and `openwrt-upgrade test-build`. Read every `warning:` line.
-3. If the router runs from an external disk (extroot), make sure the disk is in the saved settings and that its `/overlay` mount in `/etc/config/fstab` names the disk by `uuid`. The check of the tool also accepts a `label` or a `device`, but then the disk is not prepared for the new firmware. See [extroot](#extroot).
+3. If the router runs from an external disk (extroot), make sure the disk is in the saved settings: `/etc/config/fstab` needs an enabled `/overlay` mount for it. The tool checks this for you. See [extroot](#extroot).
 4. If you run Docker, check where its data lives. See [Docker](#docker).
 5. If you use third-party package feeds, make sure they already have packages for the new release. See [third-party feeds](#third-party-feeds).
 6. Make sure the router has internet access. The packages come back from the repositories after the flash.
@@ -93,7 +93,7 @@ Before the flash the hook requires at least 32 MiB of free space on the disk. Wi
 
 After this preparation the router reboots a second time, to start from the prepared disk.
 
-The `10-extroot` hook works with an `/overlay` mount that names the disk by `uuid`. If your mount section uses only a label or a device, the safety check above accepts it, but the hook does not prepare the disk. Use `uuid`.
+The mount section may name the disk by `uuid`, `label` or `device`. A `uuid` is the safest choice: a label can exist twice, and a device name such as `/dev/sda1` can change when you plug in another disk. If the device name changes during the upgrade, the hook finds the disk but no mount for it, and the first boot ends in the phase `failed` without touching the disk. Correct the mount in `/etc/config/fstab` and run `openwrt-upgrade resume`.
 
 ## Docker
 

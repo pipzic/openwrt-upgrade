@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.8-r20 - 2027-01-01
+
+- Fix: an external disk (extroot) whose `/overlay` mount in `/etc/config/fstab` names it by `label` or `device`, or by a
+  `uuid` in other letter case than `block info` prints, is now prepared for the new firmware. `upgrade` accepted such a
+  mount, but the `10-extroot` hook looked only for an exact `uuid`: the old root layer stayed on the disk and covered the
+  new firmware. The check and the hook now use the same code to find the disk. The UUID of the disk is recorded before
+  the flash, whatever the mount names.
+- A `device` without `/dev/` (`sda1`) is accepted too, as OpenWrt does.
+- `upgrade` stops before the flash if the external disk has no UUID, because it could not be found again after it.
+
 ## 0.7.7-r19 - 2026-12-30
 
 - The extroot refusal names the reason more accurately: a switched-off `/overlay` section for another disk (OpenWrt

@@ -53,7 +53,7 @@ case_install() {
 	for f in /usr/sbin/openwrt-upgrade /etc/init.d/openwrt-upgrade /etc/config/openwrt-upgrade \
 		/usr/libexec/openwrt-upgrade/detect /usr/libexec/openwrt-upgrade/firstboot \
 		/usr/libexec/openwrt-upgrade/profile-key /usr/libexec/openwrt-upgrade/rewrite-release /usr/share/openwrt-upgrade/release \
-		/usr/libexec/openwrt-upgrade/extroot-stage /usr/share/openwrt-upgrade/hooks.d/10-extroot \
+		/usr/libexec/openwrt-upgrade/extroot-stage /usr/libexec/openwrt-upgrade/extroot-lib /usr/share/openwrt-upgrade/hooks.d/10-extroot \
 		/usr/share/openwrt-upgrade/hooks.d/20-feeds /usr/share/openwrt-upgrade/hooks.d/50-docker \
 		/usr/libexec/rpcd/openwrt-upgrade /www/luci-static/resources/view/openwrt-upgrade/status.js \
 		/www/luci-static/resources/view/openwrt-upgrade/hooks.js; do
